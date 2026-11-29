@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+
+# Node
+node_modules/
+
+# OS / Editor
+.DS_Store
+
+# Runtime logs, temp files, databases
+backend/logs/
+backend/tmp/
+*.db
+*.sqlite
+*.sqlite3
+
+# Environment files and secrets (keep *.example templates)
+.env
+.env.*
+backend/env/*
+!*.example
+!backend/env/*.example
+
+# Runtime data (keep agent definitions)
+backend/data/*
+!backend/data/agents/
