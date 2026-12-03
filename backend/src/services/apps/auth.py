@@ -1,6 +1,6 @@
 from __future__ import annotations
 from datetime import datetime, timezone
-from typing import TypedDict
+from typing import Awaitable, Callable, TypedDict
 from sqlalchemy.ext.asyncio import AsyncSession
 from src.apps.auth import (
     AuthManager, Principal, create_token, decode_token,
@@ -11,13 +11,24 @@ from src.db import (
     IdentityRepository, RevokedTokenRepository, SessionRepository,
     User, UserIdentity, UserRepository,
 )
-from src.db.domain import resolve_domain_symbol
 from src.helpers import (
     AuthenticationError, ConflictError, NotFoundError,
     PermissionDeniedError, ValidationError, get_now_utc,
 )
 
 logger = setup_logger(Settings.LOG_DIR / "service.log", name="services.apps.auth")
+ProfileMetadata = dict[str, int | float | str | bool]
+ProfileEnricher = Callable[[str, AsyncSession], Awaitable[ProfileMetadata]]
+_PROFILE_ENRICHERS: list[ProfileEnricher] = []
+
+
+def register_profile_enricher(enricher: ProfileEnricher) -> None:
+    if enricher not in _PROFILE_ENRICHERS:
+        _PROFILE_ENRICHERS.append(enricher)
+
+
+def clear_profile_enrichers() -> None:
+    _PROFILE_ENRICHERS.clear()
 
 class AuthSessionResult(TypedDict):
     token: str
@@ -51,8 +62,7 @@ class UserProfileData(TypedDict):
     avatar_url: str | None
     tier: str
     created_at: datetime
-    total_downloads: int
-    total_favorites: int
+    metadata: ProfileMetadata
 
 def _build_token_bundle(user: User, refresh_token: str | None = None) -> AuthTokenBundleResult:
     access_jwt = create_token(
@@ -212,21 +222,16 @@ async def change_password(
     await session.commit()
     logger.info(f"Password changed for: {user.email}")
 
-async def _resolve_domain_counts(user_id: str, session: AsyncSession) -> tuple[int, int]:
-    total_downloads = 0
-    total_favorites = 0
-    try:
-        hist_cls = resolve_domain_symbol("HistoryRepository")
-        total_downloads = await hist_cls(session).count_by_user(user_id)
-    except Exception:
-        total_downloads = 0
-    try:
-        fav_cls = resolve_domain_symbol("FavoriteRepository")
-        favorites = await fav_cls(session).list_by_user(user_id)
-        total_favorites = len(favorites)
-    except Exception:
-        total_favorites = 0
-    return total_downloads, total_favorites
+async def _collect_profile_metadata(user_id: str, session: AsyncSession) -> ProfileMetadata:
+    merged: ProfileMetadata = {}
+    for enricher in list(_PROFILE_ENRICHERS):
+        try:
+            extra = await enricher(user_id, session)
+            merged.update(extra)
+        except Exception as err:
+            logger.debug(f"Profile enricher skipped for user={user_id}: {err}")
+    return merged
+
 
 async def get_user_profile(
     user_or_id: str | User | Principal, session: AsyncSession,
@@ -242,12 +247,11 @@ async def get_user_profile(
         user = await UserRepository(session).get(lookup_id)
     if user is None:
         raise NotFoundError("User", lookup_id)
-    total_downloads, total_favorites = await _resolve_domain_counts(user.id, session)
+    metadata = await _collect_profile_metadata(user.id, session)
     return {
         "id": user.id, "email": user.email, "name": user.name,
         "avatar_url": user.avatar_url, "tier": user.tier,
-        "created_at": user.created_at, "total_downloads": total_downloads,
-        "total_favorites": total_favorites,
+        "created_at": user.created_at, "metadata": metadata,
     }
 
 async def update_profile(

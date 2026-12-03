@@ -18,10 +18,13 @@ def test_rate_limit_exhaustion():
     assert d3.reset_seconds > 0.0
 
 def test_high_capacity_endpoint_has_higher_limits():
-    limiter = TokenBucketRateLimiter(default_rpm=60, default_burst=10, high_rpm=600, high_burst=100)
-    normal = limiter.check("5.6.7.8", "/api/v1/tools")
+    limiter = TokenBucketRateLimiter(
+        default_rpm=60, default_burst=10, high_rpm=600, high_burst=100,
+        high_capacity_prefixes=("/_next/", "/static/", "/api/v1/status/"),
+    )
+    normal = limiter.check("5.6.7.8", "/api/v1/items")
     assert normal.limit_rpm == 60
-    high = limiter.check("9.10.11.12", "/api/v1/tools/status/12345")
+    high = limiter.check("9.10.11.12", "/api/v1/status/12345")
     assert high.limit_rpm == 600
 
 def test_cleanup_stale_buckets():

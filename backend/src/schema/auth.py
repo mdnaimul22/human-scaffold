@@ -102,8 +102,7 @@ class UserProfileResponse(BaseModel):
     email_verified: bool = True
     auth_method: str = "oauth"
     created_at: datetime
-    total_downloads: int = 0
-    total_favorites: int = 0
+    metadata: dict[str, int | float | str | bool] = Field(default_factory=dict)
 
 
 class GoogleUserInfo(BaseModel):

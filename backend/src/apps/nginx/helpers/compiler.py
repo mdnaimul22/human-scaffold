@@ -186,7 +186,7 @@ class Compiler:
             f"    location / {{\n"
             f"        proxy_http_version 1.1;\n"
             f"        proxy_set_header Connection \"\";\n"
-            f"        proxy_pass http://127.0.0.1:3000;\n"
+            f"        proxy_pass http://127.0.0.1:{Settings.FRONTEND_PORT};\n"
             f"        proxy_set_header Host $host;\n"
             f"        proxy_set_header X-Real-IP $remote_addr;\n"
             f"        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"

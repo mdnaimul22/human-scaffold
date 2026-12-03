@@ -8,7 +8,7 @@
 
 - Own the `src/apps/waf` Web Application Firewall and security telemetry substrate.
 - Provide multi-layered perimeter defense against OWASP Top 10 threats, automated scanners, path traversals, and anomalous traffic patterns.
-- Enforce token-bucket sliding-window rate limiting with adaptive burst capacities for high-frequency video polling and static asset routes.
+- Enforce token-bucket sliding-window rate limiting with configurable high-capacity prefixes (`WAF_HIGH_CAPACITY_PREFIXES`) for high-frequency polling and static asset routes.
 - Manage IP reputation, CIDR-based network whitelisting (including Tailscale mesh network `100.64.0.0/10`), progressive threat strike tracking, and persistent bans.
 - Maintain circular in-memory traffic telemetry buffers and persist endpoint access statistics to disk.
 - Keep this module-level DOX profile synchronized with `src/apps/waf/` implementation files.

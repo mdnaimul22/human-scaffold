@@ -34,13 +34,12 @@ class WAFManager:
     ) -> None:
         if self._initialized:
             return
-        prefixes = allowed_prefixes if allowed_prefixes is not None else _ALLOWED_PREFIXES
-        self._rule_engine = RuleEngine(allowed_prefixes=prefixes)
+        self._rule_engine = RuleEngine(allowed_prefixes=allowed_prefixes)
         self._anomaly_scorer = AnomalyScorer(threshold=50.0)
         self._rate_limiter = TokenBucketRateLimiter(high_capacity_prefixes=high_capacity_prefixes)
         self._reputation = IPReputationManager()
         self._traffic_store = TrafficStore()
-        self._allowed_prefixes: tuple[str, ...] = prefixes
+        self._allowed_prefixes: tuple[str, ...] = self._rule_engine._allowed_prefixes
         self._lock = asyncio.Lock()
         self._bg_task: Optional[asyncio.Task[None]] = None
         self._initialized = True

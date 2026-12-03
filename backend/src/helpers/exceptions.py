@@ -1,12 +1,14 @@
 import enum
 import re
 
+
 class ErrorClassification(str, enum.Enum):
     CLIENT_ERROR = "client_error"
     AUTH_ERROR = "auth_error"
     RATE_LIMIT = "rate_limit"
     UPSTREAM_DEPENDENCY = "upstream_dependency"
     SYSTEM_ERROR = "system_error"
+
 
 class AppError(Exception):
     def __init__(
@@ -23,6 +25,7 @@ class AppError(Exception):
         self.details = details or {}
         self.error_code = error_code
         self.classification = classification
+
 
 class NotFoundError(AppError):
     def __init__(
@@ -42,6 +45,7 @@ class NotFoundError(AppError):
             classification=classification,
         )
 
+
 class ValidationError(AppError, ValueError):
     def __init__(
         self,
@@ -60,6 +64,7 @@ class ValidationError(AppError, ValueError):
         )
         ValueError.__init__(self, message)
 
+
 class ExternalServiceError(AppError):
     def __init__(
         self,
@@ -77,6 +82,7 @@ class ExternalServiceError(AppError):
             classification=classification,
         )
 
+
 class PermissionDeniedError(AppError):
     def __init__(
         self,
@@ -92,6 +98,7 @@ class PermissionDeniedError(AppError):
             error_code=error_code,
             classification=classification,
         )
+
 
 class AuthenticationError(AppError):
     def __init__(
@@ -109,6 +116,7 @@ class AuthenticationError(AppError):
             classification=classification,
         )
 
+
 class ConflictError(AppError):
     def __init__(
         self,
@@ -120,38 +128,6 @@ class ConflictError(AppError):
         super().__init__(
             message,
             status_code=409,
-            details=details,
-            error_code=error_code,
-            classification=classification,
-        )
-
-class MediaFormatError(AppError):
-    def __init__(
-        self,
-        message: str,
-        details: dict | None = None,
-        error_code: str = "MEDIA_FORMAT_MISMATCH",
-        classification: ErrorClassification = ErrorClassification.CLIENT_ERROR,
-    ):
-        super().__init__(
-            message,
-            status_code=422,
-            details=details,
-            error_code=error_code,
-            classification=classification,
-        )
-
-class MediaProcessingError(AppError):
-    def __init__(
-        self,
-        message: str,
-        details: dict | None = None,
-        error_code: str = "MEDIA_PROCESSING_ERROR",
-        classification: ErrorClassification = ErrorClassification.SYSTEM_ERROR,
-    ):
-        super().__init__(
-            message,
-            status_code=500,
             details=details,
             error_code=error_code,
             classification=classification,
@@ -178,11 +154,13 @@ class RateLimitError(AppError):
             classification=classification,
         )
 
+
 _PATH_PATTERN = re.compile(
     r"(?<![:/])(?:/home/[^\s\"':;]+|/(?:var|tmp|etc|usr|opt|root|bin|sbin)/[^\s\"':;]+|/(?:[a-zA-Z0-9_\.\-]+/){2,}[^\s\"':;]+|[A-Za-z]:\\[^\s\"':;]+)"
 )
 _SECRET_PATTERN = re.compile(r"(Bearer\s+)[\"']?[^\s,;\"']+[\"']?", re.IGNORECASE)
 _COOKIE_PATTERN = re.compile(r"((?:session|token|auth|cookie|jwt|key|secret)\s*=\s*)[\"']?[^;\s,\"']+[\"']?", re.IGNORECASE)
+
 
 def mask_sensitive_data(text: str | None) -> str | None:
     if text is None:
@@ -193,6 +171,7 @@ def mask_sensitive_data(text: str | None) -> str | None:
     masked = _COOKIE_PATTERN.sub(r"\1[MASKED]", masked)
     masked = _PATH_PATTERN.sub("<path>", masked)
     return masked
+
 
 def sanitize_client_error(exc: BaseException | str | None) -> str:
     match exc:
@@ -206,23 +185,22 @@ def sanitize_client_error(exc: BaseException | str | None) -> str:
             raw = "An unexpected error occurred"
 
     raw_lower = raw.lower()
-    if any(p in raw_lower for p in ["path traversal", "etc/passwd", "..\\", "../"]):
+    if any(p in raw_lower for p in ("path traversal", "etc/passwd", "..\\", "../")):
         return "Invalid file path or destination"
 
-    if any(t in raw_lower for t in ["timeout", "timed out"]):
+    if any(t in raw_lower for t in ("timeout", "timed out")):
         return "The request timed out. Please try again"
 
-    if any(k in raw_lower for k in ["403", "forbidden", "sabr", "bot", "sign in", "confirm", "login_required", "sorry, you are facing a problem"]):
-        return "Video provider temporarily restricted requests. Please try again in a few moments"
+    if any(k in raw_lower for k in ("403", "forbidden", "bot", "sign in", "confirm", "login_required")):
+        return "Upstream provider temporarily restricted requests. Please try again in a few moments"
 
-    if any(p in raw_lower for p in ["permission", "database", "disk image"]):
+    if any(p in raw_lower for p in ("permission", "database", "disk image")):
         return "Server storage error. Please contact support"
 
-    if any(p in raw_lower for p in ["/home/", "tmp/downloads"]):
+    if any(p in raw_lower for p in ("/home/", "tmp/jobs", "tmp/downloads")):
         return "Invalid file path or destination"
 
     cleaned = mask_sensitive_data(raw) or ""
-    cleaned = re.sub(r"\byt-dlp\b", "engine", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
 
     if len(cleaned) > 160:

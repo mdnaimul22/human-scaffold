@@ -1,5 +1,6 @@
 import re
 from urllib.parse import unquote
+from src.config import Settings
 from src.apps.waf.schema import ThreatCategory, RuleMatch
 
 _RULES: tuple[tuple[str, ThreatCategory, str, float, str, re.Pattern[str]], ...] = (
@@ -56,9 +57,14 @@ _ALLOWED_PREFIXES: tuple[str, ...] = (
     "/static/",
 )
 
+def _default_allowed_prefixes() -> tuple[str, ...]:
+    parsed = tuple(p.strip() for p in Settings.WAF_ALLOWED_PREFIXES.split(",") if p.strip())
+    return parsed or _ALLOWED_PREFIXES
+
+
 class RuleEngine:
-    def __init__(self, allowed_prefixes: tuple[str, ...] = _ALLOWED_PREFIXES) -> None:
-        self._allowed_prefixes = allowed_prefixes
+    def __init__(self, allowed_prefixes: tuple[str, ...] | None = None) -> None:
+        self._allowed_prefixes = allowed_prefixes if allowed_prefixes is not None else _default_allowed_prefixes()
 
     def is_allowed_path(self, path: str) -> bool:
         return path == "/" or path.startswith(self._allowed_prefixes)

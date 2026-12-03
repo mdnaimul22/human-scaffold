@@ -156,16 +156,16 @@
   - All registry, config-watching, upstream-fetching, orphan-detection, forwarding, classification, and commit workers live in `src/apps/git/helpers/` with low-level CLI execution isolated in `src/apps/git/providers/git.py`.
   - External callers interact exclusively with `src.apps.git` (`GitManager`, `get_git_manager`, schema contracts).
 - **Lineage-Tracked Orphan Cleanup:**
-  - Comparing previous `memory.json` entries against active `upstream.json` and `forward.json` definitions ensures removed or relocated upstream targets (for example moving FFmpeg assets out of `src/`) are cleanly untracked via `git rm --cached`, deleted from disk, and committed without leaving stale artifacts.
+  - Comparing previous `memory.json` entries against active `upstream.json` and `forward.json` definitions ensures removed or relocated upstream targets are cleanly untracked via `git rm --cached`, deleted from disk, and committed without leaving stale artifacts.
 - **Zero-Interference Surgical Git Isolation:**
-  - Separating managed upstream targets outside `src/` (e.g., `scripts/ffmpeg/scripts` and `scripts/ffmpeg/templates`) and using `--only` pathspecs ensures automated upstream sync commits never sweep in unrelated backend source modifications.
+  - Separating managed third-party upstream targets outside `src/` (e.g., `scripts/vendor/`) and using `--only` pathspecs ensures automated upstream sync commits never sweep in unrelated backend source modifications.
 - **Autonomous Startup & Hot-Reload Coordination:**
-  - During application lifespan startup (`main.py` `_bootstrap_ffmpeg_and_git`), `FFmpegManager.on_upstream_synced` is registered before `GitManager().start_all()` so cold boots and upstream sync events automatically refresh the downstream FFmpeg tool catalog.
+  - Register post-sync callbacks via `GitManager().register_sync_callback(...)` during `_startup_domain()` before `GitManager().start_all()` so cold boots and upstream sync events automatically refresh domain catalogs.
 
 ## Work Guidance
 
 - Never expose or import `src/apps/git/helpers/*` or `src/apps/git/providers/*` outside of `src/apps/git/`; always import public interfaces from `src.apps.git`.
-- Forward external third-party upstream repositories outside `src/` (such as `scripts/ffmpeg/{scripts,templates}`) so full AST architecture linting on `src/` remains violation-free.
+- Forward external third-party upstream repositories outside `src/` (such as `scripts/vendor/`) so full AST architecture linting on `src/` remains violation-free.
 - Set `"branch": "HEAD"` in per-project `automation.json` to follow and push whichever active branch is checked out, or set an explicit branch name to enforce strict fail-fast branch matching.
 - Keep `auto_commit`, `auto_push`, and `branch` settings explicit per project under `data/gitsync/<project_id>/automation.json` while retaining `env/.gitsync` as the global fallback baseline.
 - Maintain zero-comment, zero-docstring, zero-`pathlib.Path`, and strict Pydantic/type-hint rules across all Python files in `src/apps/git/`.

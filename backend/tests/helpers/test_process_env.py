@@ -3,7 +3,7 @@ import uuid
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 from src.config import Settings, delete, get_abs_path, is_dir, reload_env_namespace, write_text
-from src.helpers import get_ffmpeg_process_env, inject_gpu_library_env
+from src.helpers import build_subprocess_env, inject_gpu_library_env
 
 
 def test_system_settings_90_percent_defaults() -> None:
@@ -12,7 +12,7 @@ def test_system_settings_90_percent_defaults() -> None:
     assert Settings.SYSTEM_MAX_RAM_USAGE_PERCENT == 90.0
     assert Settings.SYSTEM_GPU_MAX_VRAM_USAGE_PERCENT == 90.0
     assert Settings.SYSTEM_GPU_MAX_UTIL_PERCENT == 90.0
-    assert Settings.SYSTEM_GPU_MAX_NVENC_SESSIONS >= 1
+    assert Settings.SYSTEM_GPU_MAX_SESSIONS >= 1
     assert Settings.SYSTEM_TELEMETRY_POLL_INTERVAL_SEC == 2.0
 
 
@@ -20,17 +20,17 @@ def test_reload_system_env_atomic_validation_and_apply() -> None:
     rel_cfg = f"tmp/test_tmp/system_cfg_{os.getpid()}_{uuid.uuid4().hex[:6]}.env"
     orig_cfg_file = Settings.SYSTEM_CONFIG_FILE
     orig_cpu = Settings.SYSTEM_MAX_CPU_USAGE_PERCENT
-    orig_nvenc = Settings.SYSTEM_GPU_MAX_NVENC_SESSIONS
+    orig_gpu_sess = Settings.SYSTEM_GPU_MAX_SESSIONS
     orig_env_cpu = os.environ.get("SYSTEM_MAX_CPU_USAGE_PERCENT")
-    orig_env_nvenc = os.environ.get("SYSTEM_GPU_MAX_NVENC_SESSIONS")
+    orig_env_gpu_sess = os.environ.get("SYSTEM_GPU_MAX_SESSIONS")
     try:
         Settings.SYSTEM_CONFIG_FILE = rel_cfg
-        write_text(rel_cfg, "SYSTEM_MAX_CPU_USAGE_PERCENT=78.5\nSYSTEM_GPU_MAX_NVENC_SESSIONS=5\n")
+        write_text(rel_cfg, "SYSTEM_MAX_CPU_USAGE_PERCENT=78.5\nSYSTEM_GPU_MAX_SESSIONS=5\n")
         changes = reload_env_namespace(rel_cfg, prefixes=("SYSTEM_",))
         assert changes["SYSTEM_MAX_CPU_USAGE_PERCENT"] == (orig_cpu, 78.5)
-        assert changes["SYSTEM_GPU_MAX_NVENC_SESSIONS"] == (orig_nvenc, 5)
+        assert changes["SYSTEM_GPU_MAX_SESSIONS"] == (orig_gpu_sess, 5)
         assert Settings.SYSTEM_MAX_CPU_USAGE_PERCENT == 78.5
-        assert Settings.SYSTEM_GPU_MAX_NVENC_SESSIONS == 5
+        assert Settings.SYSTEM_GPU_MAX_SESSIONS == 5
 
         write_text(
             rel_cfg,
@@ -43,15 +43,15 @@ def test_reload_system_env_atomic_validation_and_apply() -> None:
     finally:
         Settings.SYSTEM_CONFIG_FILE = orig_cfg_file
         Settings.SYSTEM_MAX_CPU_USAGE_PERCENT = orig_cpu
-        Settings.SYSTEM_GPU_MAX_NVENC_SESSIONS = orig_nvenc
+        Settings.SYSTEM_GPU_MAX_SESSIONS = orig_gpu_sess
         if orig_env_cpu is None:
             os.environ.pop("SYSTEM_MAX_CPU_USAGE_PERCENT", None)
         else:
             os.environ["SYSTEM_MAX_CPU_USAGE_PERCENT"] = orig_env_cpu
-        if orig_env_nvenc is None:
-            os.environ.pop("SYSTEM_GPU_MAX_NVENC_SESSIONS", None)
+        if orig_env_gpu_sess is None:
+            os.environ.pop("SYSTEM_GPU_MAX_SESSIONS", None)
         else:
-            os.environ["SYSTEM_GPU_MAX_NVENC_SESSIONS"] = orig_env_nvenc
+            os.environ["SYSTEM_GPU_MAX_SESSIONS"] = orig_env_gpu_sess
         delete(rel_cfg)
 
 
@@ -80,15 +80,15 @@ def test_inject_gpu_library_env_idempotent_and_preserves_ld_path(monkeypatch: py
             os.rmdir(abs_existing)
 
 
-def test_get_ffmpeg_process_env_strips_secrets_and_injects_gpu_libs(monkeypatch: pytest.MonkeyPatch) -> None:
-    rel_existing = f"tmp/test_tmp/ffmpeg_gpu_lib_{os.getpid()}_{uuid.uuid4().hex[:6]}"
+def test_build_subprocess_env_strips_secrets_and_injects_gpu_libs(monkeypatch: pytest.MonkeyPatch) -> None:
+    rel_existing = f"tmp/test_tmp/subproc_gpu_lib_{os.getpid()}_{uuid.uuid4().hex[:6]}"
     abs_existing = get_abs_path(rel_existing)
     os.makedirs(abs_existing, exist_ok=True)
     try:
         monkeypatch.setenv("JWT_SECRET", "super-secret")
         monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9999")
         monkeypatch.setattr(Settings, "SYSTEM_GPU_LIB_DIRS", abs_existing)
-        env = get_ffmpeg_process_env(proxy_url="http://127.0.0.1:20001")
+        env = build_subprocess_env(proxy_url="http://127.0.0.1:20001", include_gpu_libs=True)
         assert "JWT_SECRET" not in env
         assert env["HTTP_PROXY"] == "http://127.0.0.1:20001"
         assert abs_existing in env["LD_LIBRARY_PATH"].split(":")

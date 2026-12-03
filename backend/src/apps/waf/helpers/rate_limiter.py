@@ -1,5 +1,6 @@
 import time
 from dataclasses import dataclass
+from src.config import Settings
 from src.apps.waf.schema import RateLimitDecision
 
 @dataclass
@@ -10,11 +11,15 @@ class TokenBucket:
     refill_rate: float
 
 _HIGH_CAPACITY_PREFIXES: tuple[str, ...] = (
-    "/api/v1/tools/status/",
     "/_next/",
     "/static/",
     "/favicon.ico",
 )
+
+
+def _default_high_prefixes() -> tuple[str, ...]:
+    parsed = tuple(p.strip() for p in Settings.WAF_HIGH_CAPACITY_PREFIXES.split(",") if p.strip())
+    return parsed or _HIGH_CAPACITY_PREFIXES
 
 class TokenBucketRateLimiter:
     def __init__(
@@ -31,7 +36,9 @@ class TokenBucketRateLimiter:
         self._high_rpm = high_rpm
         self._high_burst = high_burst
         self._cleanup_threshold = cleanup_threshold_seconds
-        self._high_capacity_prefixes = high_capacity_prefixes if high_capacity_prefixes is not None else _HIGH_CAPACITY_PREFIXES
+        self._high_capacity_prefixes = (
+            high_capacity_prefixes if high_capacity_prefixes is not None else _default_high_prefixes()
+        )
         self._buckets: dict[str, TokenBucket] = {}
 
     def _resolve_limits(self, path: str) -> tuple[int, int]:

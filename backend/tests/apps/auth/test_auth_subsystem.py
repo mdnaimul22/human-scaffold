@@ -11,16 +11,22 @@ from src.apps.auth import (
 from src.db import Base, IdentityRepository, UserRepository, system_table_names
 from src.helpers import AuthenticationError, PermissionDeniedError, ValidationError, get_now_utc
 
+from tests.conftest import ensure_live_postgres
+
 @pytest_asyncio.fixture
 async def auth_session() -> AsyncSession:
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    pg_url = await ensure_live_postgres()
+    engine = create_async_engine(pg_url, pool_pre_ping=True)
     sys_names = system_table_names()
     sys_tables = [t for name, t in Base.metadata.tables.items() if name in sys_names]
     async with engine.begin() as conn:
+        await conn.run_sync(lambda sync_conn: Base.metadata.drop_all(sync_conn, tables=sys_tables))
         await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=sys_tables))
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     async with factory() as session:
         yield session
+    async with engine.begin() as conn:
+        await conn.run_sync(lambda sync_conn: Base.metadata.drop_all(sync_conn, tables=sys_tables))
     await engine.dispose()
 
 def test_vault_encryption_and_idempotency():
