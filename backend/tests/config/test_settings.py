@@ -2,7 +2,7 @@ from src.config.settings import Settings
 
 
 def test_settings_default_values_and_paths() -> None:
-    assert Settings.PROJECT_NAME == "MyProject"
+    assert Settings.PROJECT_NAME == "App"
     assert type(Settings).model_fields["API_PORT"].default == 8000
     assert Settings.LOG_DIR.exists()
     assert Settings.DATA_DIR.exists()

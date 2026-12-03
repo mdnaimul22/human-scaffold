@@ -6,9 +6,17 @@ from .files import (
     sys_exists, sys_is_file, sys_is_dir, sys_list_dir, sys_read_text, sys_read_bytes,
 )
 from .dotenv import (
-    load_dotenv, set_value, get_value, remove_value, parse_env_dict,
+    discover_env_files,
+    seed_env_files,
+    load_dotenv,
+    set_value,
+    get_value,
+    remove_value,
+    parse_env_dict,
 )
-from .settings import Settings
+from .apps import discover_app_settings
+from .domain import discover_domain_settings
+from .settings import AppSettings, BaseAppSettings, Settings, build_settings_class
 from .reloader import EnvChanges, EnvHotReloader, EnvWatchEntry, get_env_reloader, reload_env_namespace
 from .logger import (
     job_context,
@@ -25,8 +33,6 @@ from .logger import (
     JsonLinesFormatter,
     SanitizingFormatter,
 )
-
-load_dotenv()
 
 __all__ = [
     # files.py
@@ -59,13 +65,22 @@ __all__ = [
     "sys_read_text",
     "sys_read_bytes",
     # dotenv.py
+    "discover_env_files",
+    "seed_env_files",
     "load_dotenv",
     "set_value",
     "get_value",
     "remove_value",
     "parse_env_dict",
+    # apps
+    "discover_app_settings",
+    # domain
+    "discover_domain_settings",
     # settings.py
+    "AppSettings",
+    "BaseAppSettings",
     "Settings",
+    "build_settings_class",
     # reloader.py
     "EnvChanges",
     "EnvHotReloader",

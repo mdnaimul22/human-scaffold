@@ -1,10 +1,59 @@
+from __future__ import annotations
 import os
 import re
+from pathlib import Path
 
 from . import files
+from .paths import PROJECT_ROOT
 
+_DEFAULT_ENV_DIR: str = "env"
 _DEFAULT_DOTENV_PATH: str = "env/.env"
 _DEFAULT_DOTENV_EXAMPLE_PATH: str = "env/.env.example"
+_IGNORED_ENV_NAMES: frozenset[str] = frozenset({".git", ".gitignore", ".gitkeep", ".DS_Store"})
+
+
+def _env_root(env_dir: str | Path | None = None) -> Path:
+    if env_dir is None:
+        return PROJECT_ROOT / _DEFAULT_ENV_DIR
+    match env_dir:
+        case Path():
+            return env_dir
+        case str():
+            return PROJECT_ROOT.safe_resolve(env_dir)
+
+
+def discover_env_files(env_dir: str | Path | None = None) -> tuple[str, ...]:
+    root = _env_root(env_dir)
+    if not root.is_dir():
+        return ()
+    entries = [
+        entry for entry in sorted(root.iterdir(), key=lambda p: p.name)
+        if entry.is_file() and not entry.name.endswith(".example") and entry.name not in _IGNORED_ENV_NAMES
+    ]
+    ordered = sorted(entries, key=lambda p: (0 if p.name == ".env" else 1, p.name))
+    return tuple(str(entry) for entry in ordered)
+
+
+def seed_env_files(env_dir: str | Path | None = None) -> list[str]:
+    root = _env_root(env_dir)
+    if not root.is_dir():
+        return []
+    seeded: list[str] = []
+    for entry in sorted(root.iterdir(), key=lambda p: p.name):
+        if not entry.is_file() or not entry.name.endswith(".example"):
+            continue
+        target_name = entry.name.removesuffix(".example")
+        if not target_name or target_name in _IGNORED_ENV_NAMES:
+            continue
+        target_path = root / target_name
+        if target_path.exists():
+            continue
+        try:
+            target_path.write_text(entry.read_text(encoding="utf-8"), encoding="utf-8")
+            seeded.append(str(target_path))
+        except OSError:
+            continue
+    return seeded
 
 
 def parse_env_dict(path: str) -> dict[str, str]:
@@ -23,26 +72,27 @@ def parse_env_dict(path: str) -> dict[str, str]:
     return result
 
 
-def _parse_env_file(path: str, override: bool = False) -> None:
-    parsed = parse_env_dict(path)
-    for key, value in parsed.items():
+def load_dotenv(*paths: str, override: bool = False) -> None:
+    merged: dict[str, str] = {}
+    if paths:
+        for p in paths:
+            if files.exists(p):
+                merged.update(parse_env_dict(p))
+            elif p == _DEFAULT_DOTENV_PATH and files.exists(_DEFAULT_DOTENV_EXAMPLE_PATH):
+                try:
+                    files.write_text(p, files.read_text(_DEFAULT_DOTENV_EXAMPLE_PATH))
+                    merged.update(parse_env_dict(p))
+                except OSError:
+                    pass
+    else:
+        seed_env_files()
+        for p in discover_env_files():
+            merged.update(parse_env_dict(p))
+    for key, value in merged.items():
         if override:
             os.environ[key] = value
         else:
             os.environ.setdefault(key, value)
-
-
-def load_dotenv(*paths: str, override: bool = False) -> None:
-    target_paths = paths if paths else (_DEFAULT_DOTENV_PATH,)
-    for p in target_paths:
-        if files.exists(p):
-            _parse_env_file(p, override=override)
-        elif p == _DEFAULT_DOTENV_PATH and files.exists(_DEFAULT_DOTENV_EXAMPLE_PATH):
-            try:
-                files.write_text(p, files.read_text(_DEFAULT_DOTENV_EXAMPLE_PATH))
-                _parse_env_file(p, override=override)
-            except Exception:
-                pass
 
 
 def set_value(key: str, value: str, path: str = _DEFAULT_DOTENV_PATH) -> None:
