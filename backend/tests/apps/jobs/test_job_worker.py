@@ -5,11 +5,11 @@ from src.helpers import AppError
 from src.schema import JobStatus
 from src.apps.system import LoadLevel, TokenType, WorkloadProfile
 from src.apps.system import SystemManager
-from src.apps.jobs.helpers.job_control import JobControl
-from src.apps.jobs.helpers.job_journal import JobRecord
-from src.apps.jobs.helpers.job_results import JobResults
-from src.apps.jobs.helpers.job_runner import JobRunner
-from src.apps.jobs.helpers.job_worker import JobWorker, _append_log, _extract_active_paths, active_input_paths
+from src.apps.jobs.helpers.control import JobControl
+from src.apps.jobs.helpers.journal import JobRecord
+from src.apps.jobs.helpers.results import JobResults
+from src.apps.jobs.helpers.runner import JobRunner
+from src.apps.jobs.helpers.jobworker import JobWorker, _append_log, _extract_active_paths, active_input_paths
 
 @pytest.fixture(autouse=True)
 def clean_system() -> None:
@@ -41,17 +41,17 @@ async def test_job_worker_execute_job_success() -> None:
     results.record_file.assert_awaited_once_with(job, "tmp/downloads/sample.mp4")
 
 @pytest.mark.asyncio
-async def test_job_worker_execute_job_encode_workload() -> None:
+async def test_job_worker_execute_job_compute_workload() -> None:
     worker, control, results = _create_worker()
-    job = JobRecord("job_wk_2", "encode_service", "127.0.0.1")
+    job = JobRecord("job_wk_2", "compute_service", "127.0.0.1")
 
     async def mock_exec(*args, **kwargs) -> str:
         assert control.active_tokens == 1
-        return "tmp/downloads/encoded.mp4"
+        return "tmp/jobs/computed.bin"
 
-    await worker.execute_job(job, mock_exec, needs_encode=True)
+    await worker.execute_job(job, mock_exec, workload_type="compute")
     assert job.status == JobStatus.COMPLETE
-    assert job.output_path == "tmp/downloads/encoded.mp4"
+    assert job.output_path == "tmp/jobs/computed.bin"
     assert control.active_tokens == 0
 
 @pytest.mark.asyncio
@@ -85,30 +85,33 @@ async def test_job_worker_stage_pipeline_lifecycle() -> None:
     worker, control, results = _create_worker()
     job = JobRecord("job_wk_4", "pipeline_service", "127.0.0.1")
 
-    async def download_fn(*args, **kwargs) -> str:
+    async def fetch_fn(*args, **kwargs) -> str:
         assert control.active_tokens == 1
-        return "tmp/raw.mp4"
+        return "tmp/raw.bin"
 
-    async def encode_fn(*args, **kwargs) -> str:
-        assert args[0] == "tmp/raw.mp4"
+    async def process_fn(*args, **kwargs) -> str:
+        assert args[0] == "tmp/raw.bin"
         assert control.active_tokens == 1
-        return "tmp/final.mp4"
+        return "tmp/final.bin"
 
-    final_path = await worker.execute_stage_pipeline(job, download_fn, encode_fn)
-    assert final_path == "tmp/final.mp4"
+    final_path = await worker.execute_pipeline(
+        job,
+        [("fetch", "io", fetch_fn), ("process", "compute", process_fn)],
+    )
+    assert final_path == "tmp/final.bin"
     assert job.status == JobStatus.COMPLETE
     assert control.active_tokens == 0
-    results.record_file.assert_awaited_once_with(job, "tmp/final.mp4")
+    results.record_file.assert_awaited_once_with(job, "tmp/final.bin")
 
 @pytest.mark.asyncio
 async def test_job_worker_stage_pipeline_failure_in_first_stage() -> None:
     worker, control, results = _create_worker()
     job = JobRecord("job_wk_5", "failing_service", "127.0.0.1")
 
-    async def failing_download(*args, **kwargs) -> str:
-        raise AppError("Download connection dropped")
+    async def failing_fetch(*args, **kwargs) -> str:
+        raise AppError("Upstream connection dropped")
 
-    final_path = await worker.execute_stage_pipeline(job, failing_download)
+    final_path = await worker.execute_pipeline(job, [("fetch", "io", failing_fetch)])
     assert final_path is None
     assert job.status == JobStatus.FAILED
     assert control.active_tokens == 0

@@ -15,10 +15,10 @@ def clean_env():
     SystemManager.reset_instance()
     JobManager.reset_instance()
     delete("data/jobs_journal.json")
-    with patch("src.apps.jobs.helpers.job_submission.get_redis") as mock_redis_sub:
-        with patch("src.apps.jobs.helpers.live_monitor.get_redis") as mock_redis_mon:
+    with patch("src.apps.jobs.helpers.submission.get_redis_manager") as mock_redis_sub:
+        with patch("src.apps.jobs.helpers.monitor.get_redis_manager") as mock_redis_mon:
             mock_r = MagicMock()
-            mock_r.is_available = False
+            mock_r.connected = False
             mock_redis_sub.return_value = mock_r
             mock_redis_mon.return_value = mock_r
             yield
@@ -144,12 +144,12 @@ async def test_job_manager_stream_progress() -> None:
 
 @pytest.mark.asyncio
 async def test_job_manager_server_restart_recovery() -> None:
-    from src.config import write_text, ensure_dir, exists
+    from src.config import Settings, write_text, ensure_dir, exists
     journal_path = "tmp/test_restart_journal.json"
-    ensure_dir("tmp/test_downloads/completed_job")
-    ensure_dir("tmp/downloads/crashed_job")
-    out_file = "tmp/test_downloads/completed_job/final.mp4"
-    write_text(out_file, "dummy-video")
+    ensure_dir("tmp/test_artifacts/completed_job")
+    ensure_dir(f"{Settings.JOB_ARTIFACTS_DIR}/crashed_job")
+    out_file = "tmp/test_artifacts/completed_job/final.bin"
+    write_text(out_file, "dummy-artifact")
 
     manager1 = JobManager(journal_path=journal_path)
     job_done = JobRecord("completed_job", "download", "127.0.0.1")
@@ -186,8 +186,8 @@ async def test_job_manager_server_restart_recovery() -> None:
     assert rec_crash is not None
     assert rec_crash.status == JobStatus.FAILED
     assert "restart" in rec_crash.message.lower()
-    assert not exists("tmp/downloads/crashed_job")
+    assert not exists(f"{Settings.JOB_ARTIFACTS_DIR}/crashed_job")
 
     await manager2.shutdown()
     delete(journal_path)
-    delete("tmp/test_downloads")
+    delete("tmp/test_artifacts")

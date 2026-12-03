@@ -3,11 +3,13 @@ import os
 from typing import Awaitable, Callable, Optional
 from src.config import Settings, ensure_dir, get_abs_path, get_size, is_dir, is_file, list_files, setup_logger
 from src.helpers import get_now_utc, resolve_ttl
-from .job_journal import JobRecord
+from .journal import JobRecord
 
 logger = setup_logger(Settings.LOG_DIR / "jobs.log", name="jobs.results")
 
 OnCompleteCallback = Callable[[JobRecord, str, float], Awaitable[None]]
+MetadataEnricher = Callable[[str, dict], Awaitable[None]]
+
 
 def _calculate_output_size_mb(output_path: str) -> float:
     if is_dir(output_path):
@@ -17,25 +19,18 @@ def _calculate_output_size_mb(output_path: str) -> float:
         return round(get_size(output_path) / (1024 * 1024), 2)
     return 0.0
 
-async def _enrich_media_metadata(output_path: str, meta: dict) -> None:
-    expected_format = meta.get("format")
-    try:
-        from src.core.ffmpeg_manager import probe_media_format, verify_media_format
-        probe = await probe_media_format(output_path)
-        meta["media_probe"] = probe.model_dump()
-        meta["duration"] = probe.duration
-        if expected_format:
-            await verify_media_format(output_path, str(expected_format))
-    except Exception as e:
-        logger.debug(f"Media metadata probe bypassed for {output_path}: {e}")
 
 class JobResults:
     def __init__(self, jobs_registry: dict[str, JobRecord]) -> None:
         self._jobs = jobs_registry
         self.on_complete_callback: Optional[OnCompleteCallback] = None
+        self.metadata_enricher: Optional[MetadataEnricher] = None
 
-    def set_completion_callback(self, callback: OnCompleteCallback) -> None:
+    def set_completion_callback(self, callback: Optional[OnCompleteCallback]) -> None:
         self.on_complete_callback = callback
+
+    def set_metadata_enricher(self, enricher: Optional[MetadataEnricher]) -> None:
+        self.metadata_enricher = enricher
 
     def get(self, job_id: str) -> Optional[JobRecord]:
         return self._jobs.get(job_id)
@@ -49,7 +44,7 @@ class JobResults:
         staging_path: str,
         final_filename: str,
     ) -> str:
-        target_dir = f"tmp/downloads/{job.job_id}"
+        target_dir = f"{Settings.JOB_ARTIFACTS_DIR}/{job.job_id}"
         ensure_dir(target_dir)
         final_rel = f"{target_dir}/{final_filename}"
         os.replace(get_abs_path(staging_path), get_abs_path(final_rel))
@@ -59,13 +54,16 @@ class JobResults:
 
     async def record_file(self, job: JobRecord, output_path: str) -> None:
         try:
-            tier, ttl = resolve_ttl(job.user_id, None)
+            tier, ttl = resolve_ttl(job.user_id, job.tier)
             expires_at = get_now_utc() + ttl
             file_size_mb = _calculate_output_size_mb(output_path)
 
             meta = job.metadata or {}
-            if is_file(output_path):
-                await _enrich_media_metadata(output_path, meta)
+            if self.metadata_enricher is not None and is_file(output_path):
+                try:
+                    await self.metadata_enricher(output_path, meta)
+                except Exception as enrich_err:
+                    logger.debug(f"[{job.job_id}] Metadata enricher bypassed for {output_path}: {enrich_err}")
 
             meta["expires_at"] = expires_at.isoformat()
             meta["tier"] = tier
@@ -74,7 +72,7 @@ class JobResults:
             job._update_count += 1
             job._signal()
 
-            logger.info(f"[{job.job_id}] db.write file_record size_mb={file_size_mb} tier={tier} ttl={ttl}s")
+            logger.info(f"[{job.job_id}] job.artifact.recorded size_mb={file_size_mb} tier={tier} ttl={ttl}s")
 
             if self.on_complete_callback:
                 try:

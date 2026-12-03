@@ -5,13 +5,16 @@ from src.config import Settings, job_context, setup_logger, set_telemetry
 from src.config.logger import request_id_ctx
 from src.helpers import AppError, sanitize_client_path
 from src.schema import JobStatus
+from src.apps.redis import get_redis_manager
 from src.apps.system import ResourcePermit, SystemManager, UserTier
-from .job_control import JobControl
-from .job_journal import JobRecord
-from .job_results import JobResults
-from .job_runner import JobRunner
+from .control import JobControl
+from .journal import JobRecord
+from .results import JobResults
+from .runner import JobRunner, kill_stale_tree_async
 
 logger = setup_logger(Settings.LOG_DIR / "jobs.log", name="jobs.worker")
+PipelineStage = tuple[str, str, Callable[..., Awaitable[str]]]
+
 
 def _append_log(job: JobRecord, text: str) -> None:
     clean_text = sanitize_client_path(text)
@@ -24,6 +27,7 @@ def _append_log(job: JobRecord, text: str) -> None:
     job._update_count += 1
     job._signal()
 
+
 def _extract_active_paths(job: JobRecord, paths: set[str]) -> None:
     if not job.is_terminal:
         if job.metadata and "input_path" in job.metadata:
@@ -31,11 +35,13 @@ def _extract_active_paths(job: JobRecord, paths: set[str]) -> None:
         if job.output_path:
             paths.add(job.output_path)
 
+
 def active_input_paths(jobs: dict[str, JobRecord]) -> set[str]:
     paths: set[str] = set()
     for job in jobs.values():
         _extract_active_paths(job, paths)
     return paths
+
 
 def _init_job_telemetry(job: JobRecord) -> None:
     request_id_ctx.set(job.job_id)
@@ -46,9 +52,10 @@ def _init_job_telemetry(job: JobRecord) -> None:
             user_id=str(job.user_id) if job.user_id else None,
             service=job.service_type,
             client_ip=job.client_ip,
-            endpoint=f"/api/v1/tools/{job.service_type.replace('_', '-')}",
+            endpoint=f"job:{job.service_type}",
         )
         logger.info(f"{{started}}-{job.job_id} ({job.service_type})")
+
 
 def _resolve_user_tier(job: JobRecord) -> UserTier:
     raw_tier = job.tier or (job.metadata.get("tier") if job.metadata else None) or UserTier.GUEST
@@ -57,11 +64,27 @@ def _resolve_user_tier(job: JobRecord) -> UserTier:
     except ValueError:
         return UserTier.GUEST
 
+
 def _handle_execution_anomaly(sys_mgr: SystemManager, permit: Optional[ResourcePermit], err: Exception) -> None:
     if permit is not None and permit.gpu_enabled:
         err_lower = str(err).lower()
-        if any(tok in err_lower for tok in ("nvenc", "cuda", "gpu", "libcuda", "nvcuda", "hwaccel")):
-            sys_mgr.notify_hardware_anomaly(permit.preferred_encoder, str(err)[:200])
+        if any(tok in err_lower for tok in ("cuda", "gpu", "libcuda", "nvcuda", "hwaccel", "out of memory")):
+            sys_mgr.notify_hardware_anomaly("gpu", str(err)[:200])
+
+
+async def _is_canceled(job: JobRecord) -> bool:
+    if job._cancelled or job.cancel_event.is_set():
+        return True
+    redis = get_redis_manager()
+    if redis.connected:
+        return await redis.exists_key(f"job:cancel:{job.job_id}")
+    return False
+
+
+async def _kill_job_pids(control: JobControl, job_id: str) -> None:
+    for pid, cmd in control.pop_pids(job_id):
+        await kill_stale_tree_async(pid, cmd)
+
 
 class JobWorker:
     def __init__(
@@ -76,7 +99,7 @@ class JobWorker:
 
     async def _commit_job_success(self, job: JobRecord, permit: ResourcePermit, output: str) -> None:
         if permit.gpu_enabled:
-            self.control.system_manager.record_encoder_success(permit.preferred_encoder)
+            self.control.system_manager.record_device_success("gpu")
         job.update(99, "Committing artifacts", JobStatus.COMMITTING)
         await self.results.record_file(job, output)
         job.complete(output)
@@ -87,18 +110,20 @@ class JobWorker:
         executor: Callable[..., Awaitable[str]],
         args: tuple = (),
         kwargs: Optional[dict] = None,
-        needs_encode: bool = False,
         content_hash: Optional[str] = None,
         workload_type: Optional[str] = None,
         timeout: float = 30.0,
     ) -> None:
-        effective_workload = workload_type or ("encode" if needs_encode else "download")
+        effective_workload = workload_type or "io"
         _init_job_telemetry(job)
         token_acquired = False
         permit_ref: Optional[ResourcePermit] = None
         user_tier = _resolve_user_tier(job)
         try:
             async with self.control.global_sem:
+                if await _is_canceled(job):
+                    job.cancel()
+                    return
                 job.update(0, f"Leasing resources ({effective_workload})", JobStatus.LEASING)
                 permit = await self.control.acquire_resource_permit(
                     workload_type=effective_workload,
@@ -111,87 +136,107 @@ class JobWorker:
                     return
                 permit_ref = permit
                 token_acquired = True
+                if await _is_canceled(job):
+                    job.cancel()
+                    return
                 if job.metadata is None:
                     job.metadata = {}
                 job.metadata["resource_permit"] = permit
                 call_kwargs = dict(kwargs) if kwargs else {}
                 call_kwargs["resource_permit"] = permit
-                output = await self.runner.run(job, executor, args, call_kwargs)
+                output = await self.runner.run(
+                    job,
+                    executor,
+                    args,
+                    call_kwargs,
+                    register_pid=lambda pid, cmd: self.control.register_pid(job.job_id, pid, cmd),
+                )
                 if output and job.status == JobStatus.COMPLETE:
                     await self._commit_job_success(job, permit, output)
+        except asyncio.CancelledError:
+            await _kill_job_pids(self.control, job.job_id)
+            if not job.is_terminal:
+                job.cancel()
         except Exception as e:
             _handle_execution_anomaly(self.control.system_manager, permit_ref, e)
             if not job.is_terminal:
                 job.fail(e)
                 logger.error(f"[{job.job_id}] Worker execution failure: {e}", exc_info=True)
         finally:
+            self.control.unregister_task(job.job_id)
+            self.control.pop_pids(job.job_id)
             if token_acquired:
                 await self.control.release_resource_token(job.job_id)
             await self.control.release_job(job.client_ip, content_hash, job.job_id, user_id=job.user_id)
 
-    async def execute_stage_pipeline(
+    async def execute_pipeline(
         self,
         job: JobRecord,
-        download_stage: Callable[..., Awaitable[str]],
-        encode_stage: Optional[Callable[[str], Awaitable[str]]] = None,
+        stages: list[PipelineStage],
         content_hash: Optional[str] = None,
         timeout: float = 30.0,
     ) -> Optional[str]:
+        if not stages:
+            job.fail(AppError("Pipeline requires at least one stage", status_code=400))
+            return None
         _init_job_telemetry(job)
         active_token: bool = False
         user_tier = _resolve_user_tier(job)
+        total_stages = len(stages)
+        stage_output: Optional[str] = None
         try:
             async with self.control.global_sem:
-                job.update(0, "Leasing network proxy", JobStatus.LEASING)
-                dl_lease = await self.control.acquire_resource_token(
-                    workload_type="download",
-                    job_id=job.job_id,
-                    user_tier=user_tier,
-                    timeout=timeout,
-                )
-                if not dl_lease:
-                    job.fail(AppError("Resource download capacity busy. Please retry.", status_code=503))
-                    return None
-                active_token = True
-                job.update(5, "Downloading stream", JobStatus.PROCESSING)
-                downloaded_path = await self.runner.run(job, download_stage)
-                await self.control.release_resource_token(job.job_id)
-                active_token = False
-                if not downloaded_path or job.status != JobStatus.COMPLETE:
-                    return None
-
-                if encode_stage:
-                    job.update(50, "Leasing hardware encoder", JobStatus.LEASING)
-                    enc_lease = await self.control.acquire_resource_token(
-                        workload_type="encode",
+                for idx, (label, stage_workload, stage_fn) in enumerate(stages):
+                    if await _is_canceled(job):
+                        job.cancel()
+                        return None
+                    base_pct = int((idx / total_stages) * 95)
+                    job.update(base_pct, f"Leasing resources ({stage_workload})", JobStatus.LEASING)
+                    lease = await self.control.acquire_resource_token(
+                        workload_type=stage_workload,
                         job_id=job.job_id,
                         user_tier=user_tier,
                         timeout=timeout,
                     )
-                    if not enc_lease:
-                        job.fail(AppError("Resource encode capacity busy. Please retry.", status_code=503))
+                    if not lease:
+                        job.fail(AppError(f"Resource {stage_workload} capacity busy. Please retry.", status_code=503))
                         return None
                     active_token = True
-                    job.update(55, "Encoding media", JobStatus.PROCESSING)
-                    encoded_path = await self.runner.run(job, encode_stage, (downloaded_path,))
+                    job.update(min(98, base_pct + 5), f"Running stage: {label}", JobStatus.PROCESSING)
+                    stage_args = (stage_output,) if stage_output is not None else ()
+                    result = await self.runner.run(
+                        job,
+                        stage_fn,
+                        stage_args,
+                        register_pid=lambda pid, cmd: self.control.register_pid(job.job_id, pid, cmd),
+                    )
                     await self.control.release_resource_token(job.job_id)
                     active_token = False
-                    if not encoded_path or job.status != JobStatus.COMPLETE:
+                    if not result or job.status != JobStatus.COMPLETE:
                         return None
-                    final_path = encoded_path
-                else:
-                    final_path = downloaded_path
+                    stage_output = result
+                    if idx < total_stages - 1:
+                        job.status = JobStatus.PROCESSING
 
+                if not stage_output:
+                    return None
                 job.update(99, "Committing artifacts", JobStatus.COMMITTING)
-                await self.results.record_file(job, final_path)
-                job.complete(final_path)
-                return final_path
+                await self.results.record_file(job, stage_output)
+                job.complete(stage_output)
+                return stage_output
+        except asyncio.CancelledError:
+            await _kill_job_pids(self.control, job.job_id)
+            if not job.is_terminal:
+                job.cancel()
+            return None
         except Exception as e:
             if not job.is_terminal:
                 job.fail(e)
                 logger.error(f"[{job.job_id}] Pipeline execution failure: {e}", exc_info=True)
             return None
         finally:
+            self.control.unregister_task(job.job_id)
+            self.control.pop_pids(job.job_id)
             if active_token:
                 await self.control.release_resource_token(job.job_id)
             await self.control.release_job(job.client_ip, content_hash, job.job_id, user_id=job.user_id)

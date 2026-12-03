@@ -5,7 +5,9 @@ from dataclasses import dataclass, field
 from typing import Optional, Protocol, Union
 from src.config import Settings, exists, read_json, setup_logger, write_json
 from src.schema import JobProgress, JobStatus
-from src.helpers import AppError, get_redis, sanitize_client_error, sanitize_client_path
+from src.helpers import AppError, sanitize_client_error, sanitize_client_path
+from src.apps.redis import get_redis_manager
+from src.apps.sse import get_sse_manager
 
 logger = setup_logger(Settings.LOG_DIR / "jobs.log", name="jobs.journal")
 
@@ -132,6 +134,7 @@ class JobRecord:
         "diagnostic_error",
         "client_ip",
         "_event",
+        "cancel_event",
         "_update_count",
         "_cancelled",
         "_loop",
@@ -168,6 +171,7 @@ class JobRecord:
         self.tombstone_until: Optional[float] = None
         self.generation_id: int = 0
         self._event = asyncio.Event()
+        self.cancel_event = asyncio.Event()
         self._update_count = 0
         self._cancelled = False
         try:
@@ -263,11 +267,15 @@ class JobRecord:
         )
         self._signal()
 
-    def cancel(self) -> None:
+    def cancel(self, reason: str = "user_requested") -> None:
         self._cancelled = True
-        self.status = JobStatus.FAILED
-        self.message = "Job cancelled by user"
-        self.error = "Job cancelled by user"
+        self.cancel_event.set()
+        if self.is_terminal:
+            return
+        clean_reason = reason.strip() if reason else "user_requested"
+        self.status = JobStatus.CANCELED
+        self.message = "Job canceled by user" if clean_reason == "user_requested" else f"Job canceled: {clean_reason}"
+        self.error = self.message
         self.completed_at = time.monotonic()
         self._update_count += 1
         self._signal()
@@ -292,11 +300,37 @@ class JobRecord:
     def is_terminal(self) -> bool:
         return self.status in (
             JobStatus.COMPLETE,
+            JobStatus.CANCELED,
             JobStatus.FAILED,
             JobStatus.TIMEOUT,
             JobStatus.TOMBSTONE,
             JobStatus.PURGED,
         )
+
+    async def _emit_sse_update(self) -> None:
+        sse = get_sse_manager()
+        is_lifecycle = self.status in (
+            JobStatus.QUEUED,
+            JobStatus.LEASING,
+            JobStatus.COMMITTING,
+            JobStatus.COMPLETE,
+            JobStatus.CANCELED,
+            JobStatus.FAILED,
+            JobStatus.TIMEOUT,
+        )
+        source = "lifecycle" if is_lifecycle else "progress"
+        event_type = self.status.value if is_lifecycle else "updated"
+        try:
+            await sse.publish(
+                "jobs",
+                source,
+                event_type,
+                entity_id=self.job_id,
+                scope=self.job_id,
+                meta={"progress": self.progress, "status": self.status.value, "message": self.message[:200]},
+            )
+        except Exception as exc:
+            logger.debug(f"Job SSE emit skipped for {self.job_id}: {exc}")
 
     def _signal(self) -> None:
         current_loop = None
@@ -312,13 +346,13 @@ class JobRecord:
         else:
             self._event.set()
 
-        redis = get_redis()
-        if redis.is_available:
+        redis = get_redis_manager()
+        if redis.connected:
             loop = current_loop or self._loop
             if loop and loop.is_running():
                 payload = self.to_progress().model_dump_json()
-                loop.create_task(redis.publish(f"job:progress:{self.job_id}", payload))
-                loop.create_task(redis.set_state(self.job_id, payload, ex=3600))
+                loop.create_task(redis.set_val(f"job:state:{self.job_id}", payload, ex=3600))
+                loop.create_task(self._emit_sse_update())
 
         if JobRecord._journal_store is not None:
             try:
@@ -401,7 +435,8 @@ class JobRecord:
         return job
 
     def to_progress(self) -> JobProgress:
-        dl_url = f"/api/v1/tools/download/{self.job_id}" if self.status == JobStatus.COMPLETE else None
+        tpl = Settings.JOB_ARTIFACT_URL_TEMPLATE
+        artifact_url = tpl.format(job_id=self.job_id) if (self.status == JobStatus.COMPLETE and tpl) else None
         safe_meta = sanitize_client_path(self.metadata) if self.metadata else None
         if safe_meta and "logs" in safe_meta:
             match safe_meta["logs"]:
@@ -414,7 +449,7 @@ class JobRecord:
             status=self.status,
             progress=self.progress,
             message=sanitize_client_path(self.message),
-            download_url=dl_url,
+            artifact_url=artifact_url,
             error=sanitize_client_path(self.error),
             metadata=safe_meta,
             tombstone_until=self.tombstone_until,

@@ -27,7 +27,7 @@
     - `active_count(self) -> int`
     - `stream_progress(self, job_id: str) -> AsyncGenerator[str, None]`
     - `get_instance(cls) -> JobManager`
-  - `JobControl` (`helpers/job_control.py`)
+  - `JobControl` (`helpers/control.py`)
     - `active_tokens -> int`
     - `acquire_resource_permit(self, workload_type: str, job_id: str, user_tier: UserTier, timeout: float) -> Optional[ResourcePermit]`
     - `acquire_resource_token(self, workload_type: str, job_id: str, user_tier: UserTier, timeout: float) -> Optional[ResourceLease]`
@@ -37,7 +37,7 @@
     - `record_active_job(self, client_ip: str, content_hash: Optional[str], job_id: str, user_id: Optional[str]) -> None`
     - `register_submission(self, client_ip: str, content_hash: Optional[str], job_id: str, user_id: Optional[str]) -> None`
     - `release_job(self, client_ip: str, content_hash: Optional[str], job_id: Optional[str], user_id: Optional[str]) -> None`
-  - `JobRecord` (`helpers/job_journal.py`)
+  - `JobRecord` (`helpers/journal.py`)
     - Data contract tracking job status (`RECEIVED`, `VALIDATED`, `QUEUED`, `LEASING`, `PROCESSING`, `COMMITTING`, `COMPLETE`, `FAILED`, `TIMEOUT`, `TOMBSTONE`, `PURGED`), progress milestones, output artifacts, error details, and event synchronization.
     - `to_progress(self) -> JobProgress`
     - `update(self, progress: int, message: str, status: Optional[JobStatus], metadata: Optional[dict]) -> None`
@@ -48,20 +48,20 @@
     - `is_tombstone_expired(self) -> bool`
     - `purge(self) -> None`
     - `is_terminal -> bool`
-  - `JobResults` (`helpers/job_results.py`)
+  - `JobResults` (`helpers/results.py`)
     - `get(self, job_id: str) -> Optional[JobRecord]`
     - `active_count(self) -> int`
     - `commit_staging(self, job: JobRecord, staging_path: str, final_filename: str) -> str`
     - `record_file(self, job: JobRecord, output_path: str) -> None`
-  - `JobRunner` (`helpers/job_runner.py`)
+  - `JobRunner` (`helpers/runner.py`)
     - `run(self, job: JobRecord, executor: Callable[..., Awaitable[str]], args: tuple, kwargs: Optional[dict], timeout: Optional[float]) -> Optional[str]`
-  - `JobSubmission` (`helpers/job_submission.py`)
+  - `JobSubmission` (`helpers/submission.py`)
     - `find_duplicate(self, content_hash: str) -> Optional[JobRecord]`
     - `submit(self, job_id: str, service_type: str, client_ip: str, executor: Callable[..., Awaitable[str]], *args, ...) -> JobRecord`
-  - `JobWorker` (`helpers/job_worker.py`)
-    - `execute_job(self, job: JobRecord, executor: Callable[..., Awaitable[str]], args: tuple, kwargs: Optional[dict], needs_encode: bool, content_hash: Optional[str], workload_type: Optional[str], timeout: float) -> None`
-    - `execute_stage_pipeline(self, job: JobRecord, download_stage: Callable[..., Awaitable[str]], encode_stage: Optional[Callable[[str], Awaitable[str]]], content_hash: Optional[str], timeout: float) -> Optional[str]`
-  - `LiveMonitor` (`helpers/live_monitor.py`)
+  - `JobWorker` (`helpers/jobworker.py`)
+    - `execute_job(self, job: JobRecord, executor: Callable[..., Awaitable[str]], args: tuple, kwargs: Optional[dict], content_hash: Optional[str], workload_type: Optional[str], timeout: float) -> None`
+    - `execute_pipeline(self, job: JobRecord, stages: list[PipelineStage], content_hash: Optional[str], timeout: float) -> Optional[str]`
+  - `LiveMonitor` (`helpers/monitor.py`)
     - `start(self) -> None`
     - `shutdown(self) -> None`
     - `stream_progress(self, job_id: str) -> AsyncGenerator[str, None]`
@@ -83,20 +83,21 @@
 ## Runtime Contracts
 
 - **Singleton Pattern:** External callers always access `JobManager` via `get_job_manager()` or `JobManager.get_instance()`.
-- **Zero-Trust Resource Leasing:** Compute-heavy workloads (e.g., ffmpeg encoding) must never run on-demand without leasing capacity from `SystemManager` (`src/apps/system/`).
+- **Zero-Trust Resource Leasing:** Compute-heavy workloads must never run on-demand without leasing capacity from `SystemManager` (`src/apps/system/`).
 - **Distributed & In-Memory Deduplication:** Requests with matching canonical hashes return existing active `JobRecord` handles without duplicate execution.
 - **Process Tree Hygiene & Safety:** Any spawned subprocess must run in an isolated process group and be reaped via `kill_stale_tree` with `/proc/<pid>/cmdline` verification to prevent PID recycling accidents.
 - **Strict Error Sanitization:** Raw exceptions and internal tracebacks must pass through `sanitize_client_error()` before persisting to user-facing payloads.
 - **Observed Side-Effect Areas:**
-  - Subprocess execution (FFmpeg, yt-dlp).
-  - Staging and final filesystem artifact creation under `tmp/downloads/` and `data/`.
+  - Subprocess execution for domain executors.
+  - Staging and final filesystem artifact creation under `Settings.JOB_ARTIFACTS_DIR` (`tmp/jobs/`) and `data/`.
   - Distributed Redis pub/sub broadcasting (`job:{job_id}:progress`).
   - Hardware/token allocations against `SystemManager`.
 - **Imported Dependency Areas:**
   - `src.config` (Settings, setup_logger, path utilities).
   - `src.apps.system` (SystemManager, resource leasing).
   - `src.schema` (JobStatus, JobResponse, JobProgress, system schemas).
-  - `src.helpers` (AppError, RateLimitError, get_redis).
+  - `src.helpers` (AppError, RateLimitError).
+  - `src.apps.redis` (get_redis_manager).
 
 ## Key Concepts
 
@@ -140,10 +141,10 @@
 
 ## Child DOX Index
 
-- [helpers/job_control.py](helpers/job_control.py)
-- [helpers/job_journal.py](helpers/job_journal.py)
-- [helpers/job_results.py](helpers/job_results.py)
-- [helpers/job_runner.py](helpers/job_runner.py)
-- [helpers/job_submission.py](helpers/job_submission.py)
-- [helpers/job_worker.py](helpers/job_worker.py)
-- [helpers/live_monitor.py](helpers/live_monitor.py)
+- [helpers/control.py](helpers/control.py)
+- [helpers/journal.py](helpers/journal.py)
+- [helpers/results.py](helpers/results.py)
+- [helpers/runner.py](helpers/runner.py)
+- [helpers/submission.py](helpers/submission.py)
+- [helpers/jobworker.py](helpers/jobworker.py)
+- [helpers/monitor.py](helpers/monitor.py)

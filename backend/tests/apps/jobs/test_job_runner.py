@@ -2,11 +2,11 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import patch
 import pytest
-from src.config import ensure_dir, exists, write_text
+from src.config import Settings, ensure_dir, exists, write_text
 from src.helpers import AppError
 from src.schema import JobStatus
-from src.apps.jobs.helpers.job_journal import JobRecord
-from src.apps.jobs.helpers.job_runner import (
+from src.apps.jobs.helpers.journal import JobRecord
+from src.apps.jobs.helpers.runner import (
     JobRunner,
     _command_matches,
     kill_stale_tree,
@@ -29,7 +29,7 @@ async def test_kill_stale_tree_async_non_existent_pid() -> None:
 
 @pytest.mark.asyncio
 async def test_kill_stale_tree_successful_mock() -> None:
-    with patch("src.apps.jobs.helpers.job_runner.sys_read_bytes", return_value=b"ffmpeg\x00-i\x00test.mp4\x00"):
+    with patch("src.apps.jobs.helpers.runner.sys_read_bytes", return_value=b"ffmpeg\x00-i\x00test.mp4\x00"):
         with patch("os.getpgid", return_value=12345):
             with patch("os.killpg") as mock_killpg:
                 res = await kill_stale_tree_async(12345, ["ffmpeg", "-i", "test.mp4"])
@@ -56,7 +56,7 @@ async def test_job_runner_successful_execution() -> None:
 async def test_job_runner_timeout_and_cleanup() -> None:
     runner = JobRunner()
     job = JobRecord("run_job_timeout", "test_svc", "127.0.0.1")
-    partial_dir = f"tmp/downloads/{job.job_id}"
+    partial_dir = f"{Settings.JOB_ARTIFACTS_DIR}/{job.job_id}"
     ensure_dir(partial_dir)
     write_text(f"{partial_dir}/temp.part", "incomplete_data")
     assert exists(partial_dir)
@@ -75,7 +75,7 @@ async def test_job_runner_timeout_and_cleanup() -> None:
 async def test_job_runner_exception_handling_and_cleanup() -> None:
     runner = JobRunner()
     job = JobRecord("run_job_err", "test_svc", "127.0.0.1")
-    partial_dir = f"tmp/downloads/{job.job_id}"
+    partial_dir = f"{Settings.JOB_ARTIFACTS_DIR}/{job.job_id}"
     ensure_dir(partial_dir)
     write_text(f"{partial_dir}/temp.part", "incomplete_data")
 

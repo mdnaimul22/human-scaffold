@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from src.helpers import AppError
 from src.schema import JobStatus
-from src.apps.jobs.helpers.job_journal import (
+from src.apps.jobs.helpers.journal import (
     JobRecord,
     RecoveryPlan,
     _extract_status,
@@ -66,9 +66,11 @@ def test_job_record_fail_with_app_error() -> None:
 def test_job_record_cancel() -> None:
     job = JobRecord("rec_job_cancel", "svc", "127.0.0.1")
     job.cancel()
-    assert job.status == JobStatus.FAILED
+    assert job.status == JobStatus.CANCELED
     assert job._cancelled
-    assert "cancelled" in str(job.error)
+    assert job.cancel_event.is_set()
+    assert job.is_terminal
+    assert "canceled" in str(job.error)
 
 def test_job_record_tombstone_and_purge() -> None:
     job = JobRecord("rec_job_tomb", "svc", "127.0.0.1")
@@ -89,7 +91,7 @@ async def test_job_record_to_progress_and_signal() -> None:
     prog = job.to_progress()
     assert prog.job_id == "rec_job_prog"
     assert prog.status == JobStatus.COMPLETE
-    assert prog.download_url == "/api/v1/tools/download/rec_job_prog"
+    assert prog.artifact_url == "/api/v1/jobs/rec_job_prog/artifact"
     meta = prog.metadata or {}
     assert len(meta.get("logs", [])) == 30
 
@@ -97,7 +99,7 @@ async def test_job_record_to_progress_and_signal() -> None:
 
 def test_job_record_serialization_and_journal_store() -> None:
     from src.config import delete
-    from src.apps.jobs.helpers.job_journal import JobJournalStore
+    from src.apps.jobs.helpers.journal import JobJournalStore
     journal_file = "tmp/test_journal_store.json"
     store = JobJournalStore(journal_file)
     job = JobRecord("j_persist_1", "video", "10.0.0.1", user_id="usr_123")

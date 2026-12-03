@@ -4,10 +4,10 @@ import pytest
 from src.helpers import RateLimitError
 from src.schema import JobStatus
 from src.apps.system import SystemManager
-from src.apps.jobs.helpers.job_control import JobControl
-from src.apps.jobs.helpers.job_journal import JobRecord
-from src.apps.jobs.helpers.job_worker import JobWorker
-from src.apps.jobs.helpers.job_submission import (
+from src.apps.jobs.helpers.control import JobControl
+from src.apps.jobs.helpers.journal import JobRecord
+from src.apps.jobs.helpers.jobworker import JobWorker
+from src.apps.jobs.helpers.submission import (
     JobSubmission,
     compute_canonical_job_hash,
     resolve_stream_lane,
@@ -21,9 +21,9 @@ def clean_system() -> None:
 
 @pytest.fixture(autouse=True)
 def mock_redis():
-    with patch("src.apps.jobs.helpers.job_submission.get_redis") as mock_get:
+    with patch("src.apps.jobs.helpers.submission.get_redis_manager") as mock_get:
         redis_inst = MagicMock()
-        redis_inst.is_available = False
+        redis_inst.connected = False
         mock_get.return_value = redis_inst
         yield redis_inst
 
@@ -128,9 +128,9 @@ async def test_job_submission_capacity_rejection_leaves_state_clean() -> None:
 @pytest.mark.asyncio
 async def test_job_submission_redis_dedup_hit(mock_redis) -> None:
     sub, jobs, control, worker = _create_submission()
-    mock_redis.is_available = True
+    mock_redis.connected = True
     mock_redis.acquire_dedup = AsyncMock(return_value=(False, "redis_owner_job"))
-    mock_redis.get_state = AsyncMock(return_value='{"status": "processing", "progress": 42}')
+    mock_redis.get = AsyncMock(return_value='{"status": "processing", "progress": 42}')
 
     async def dummy_exec(*args, **kwargs) -> str:
         return "out"

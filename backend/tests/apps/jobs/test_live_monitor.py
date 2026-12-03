@@ -5,9 +5,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from src.schema import JobStatus
 from src.apps.system import SystemManager
-from src.apps.jobs.helpers.job_control import JobControl
-from src.apps.jobs.helpers.job_journal import JobRecord
-from src.apps.jobs.helpers.live_monitor import LiveMonitor, _is_terminal_payload
+from src.apps.jobs.helpers.control import JobControl
+from src.apps.jobs.helpers.journal import JobRecord
+from src.apps.jobs.helpers.monitor import LiveMonitor, _is_terminal_payload
 
 def test_is_terminal_payload() -> None:
     assert _is_terminal_payload('{"status": "complete"}')
@@ -49,9 +49,9 @@ async def test_live_monitor_stream_progress_not_found() -> None:
     control = JobControl(SystemManager.get_instance())
     monitor = LiveMonitor({}, control)
 
-    with patch("src.apps.jobs.helpers.live_monitor.get_redis") as mock_get:
+    with patch("src.apps.jobs.helpers.monitor.get_redis_manager") as mock_get:
         mock_redis = MagicMock()
-        mock_redis.is_available = False
+        mock_redis.connected = False
         mock_get.return_value = mock_redis
 
         chunks = [chunk async for chunk in monitor.stream_progress("non_existent_job")]

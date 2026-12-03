@@ -1,10 +1,10 @@
 from __future__ import annotations
 from unittest.mock import AsyncMock
 import pytest
-from src.config import delete, ensure_dir, exists, write_text
+from src.config import Settings, delete, ensure_dir, exists, write_text
 from src.schema import JobStatus
-from src.apps.jobs.helpers.job_journal import JobRecord
-from src.apps.jobs.helpers.job_results import JobResults, _calculate_output_size_mb
+from src.apps.jobs.helpers.journal import JobRecord
+from src.apps.jobs.helpers.results import JobResults, _calculate_output_size_mb
 
 def test_calculate_output_size_mb_single_file_and_dir() -> None:
     test_dir = "tmp/test_calc"
@@ -31,8 +31,8 @@ async def test_job_results_commit_staging() -> None:
     callback_mock = AsyncMock()
     results.set_completion_callback(callback_mock)
 
-    final_rel = await results.commit_staging(job, staging_file, "final_video.mp4")
-    assert final_rel == "tmp/downloads/res_job_1/final_video.mp4"
+    final_rel = await results.commit_staging(job, staging_file, "final_output.bin")
+    assert final_rel == f"{Settings.JOB_ARTIFACTS_DIR}/res_job_1/final_output.bin"
     assert job.output_path == final_rel
     assert exists(final_rel)
     assert not exists(staging_file)
@@ -43,7 +43,7 @@ async def test_job_results_commit_staging() -> None:
     assert "expires_at" in meta
     callback_mock.assert_awaited_once()
 
-    delete("tmp/downloads/res_job_1")
+    delete(f"{Settings.JOB_ARTIFACTS_DIR}/res_job_1")
 
 @pytest.mark.asyncio
 async def test_job_results_record_file_directory_output() -> None:

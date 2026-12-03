@@ -5,11 +5,11 @@ import json
 import urllib.parse
 from typing import Awaitable, Callable, Optional
 from src.config import Settings, setup_logger
-from src.helpers import get_redis
+from src.apps.redis import get_redis_manager
 from src.schema import JobStatus
-from .job_control import JobControl
-from .job_journal import JobRecord
-from .job_worker import JobWorker
+from .control import JobControl
+from .journal import JobRecord
+from .jobworker import JobWorker
 
 logger = setup_logger(Settings.LOG_DIR / "jobs.log", name="jobs.submission")
 
@@ -76,8 +76,8 @@ class JobSubmission:
                 logger.info(f"Redis dedup hit: {content_hash[:16]}... -> {owner_id}")
                 return existing_job
 
-        redis = get_redis()
-        cached = await redis.get_state(owner_id)
+        redis = get_redis_manager()
+        cached = await redis.get(f"job:state:{owner_id}")
         owner_tier = "guest"
         proxy_job = JobRecord(owner_id, service_type, client_ip, user_id=user_id)
         if cached:
@@ -108,11 +108,10 @@ class JobSubmission:
         client_ip: str,
         executor: Callable[..., Awaitable[str]],
         *args,
-        needs_encode: bool = False,
         workload_type: Optional[str] = None,
         user_id: Optional[str] = None,
         content_hash: Optional[str] = None,
-        url: Optional[str] = None,
+        target: Optional[str] = None,
         params: Optional[dict] = None,
         tier: Optional[str] = None,
         timeout: float = 30.0,
@@ -121,15 +120,15 @@ class JobSubmission:
         job = JobRecord(job_id, service_type, client_ip, user_id=user_id, tier=tier)
 
         effective_hash = content_hash
-        if not effective_hash and url:
-            effective_hash = compute_canonical_job_hash(service_type, url, params)
+        if not effective_hash and target:
+            effective_hash = compute_canonical_job_hash(service_type, target, params)
 
         if effective_hash:
             existing = self.find_duplicate(effective_hash)
             if existing:
                 return existing
-            redis = get_redis()
-            if redis.is_available:
+            redis = get_redis_manager()
+            if redis.connected:
                 acquired, owner_id = await redis.acquire_dedup(
                     f"job:dedup:{effective_hash}", job_id, ex=600
                 )
@@ -152,16 +151,16 @@ class JobSubmission:
         job.update(0, "Queued", JobStatus.QUEUED)
         logger.info(f"[{job_id}] Queued: {service_type} from {client_ip} (lane: {lane})")
 
-        asyncio.create_task(
+        task = asyncio.create_task(
             self.worker.execute_job(
                 job,
                 executor,
                 args,
                 kwargs,
-                needs_encode=needs_encode,
                 content_hash=effective_hash,
                 workload_type=workload_type,
                 timeout=timeout,
             )
         )
+        self.control.register_task(job_id, task)
         return job

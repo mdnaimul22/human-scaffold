@@ -1,5 +1,5 @@
 import pytest
-from src.apps.jobs.helpers.job_control import JobControl
+from src.apps.jobs.helpers.control import JobControl
 from src.helpers import ExternalServiceError, RateLimitError
 from src.apps.system import SystemManager
 

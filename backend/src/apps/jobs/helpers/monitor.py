@@ -3,20 +3,22 @@ import asyncio
 import json
 import time
 from typing import AsyncGenerator, Awaitable, Callable, Optional
+from pydantic import ValidationError as PydanticValidationError
 from src.config import Settings, delete, is_dir, job_context, list_files, setup_logger
-from src.helpers import get_redis
-from src.schema import JobProgress, JobStatus
-from .job_control import JobControl
-from .job_journal import JobRecord
+from src.apps.redis import get_redis_manager
+from src.schema import JobCancelSignal, JobProgress, JobStatus
+from .control import JobControl
+from .journal import JobRecord
 
 logger = setup_logger(Settings.LOG_DIR / "jobs.log", name="jobs.monitor")
 
 ExpiredCleaner = Callable[[], Awaitable[int]]
+CancelHandler = Callable[[JobCancelSignal], Awaitable[None]]
 
 def _is_terminal_payload(payload: str) -> bool:
     try:
         parsed = json.loads(payload)
-        return parsed.get("status") in ("complete", "failed", "timeout", "tombstone", "purged")
+        return parsed.get("status") in ("complete", "canceled", "failed", "timeout", "tombstone", "purged")
     except (json.JSONDecodeError, ValueError, KeyError) as exc:
         logger.debug(f"Terminal payload parse fallback: {exc}")
         return False
@@ -34,21 +36,53 @@ class LiveMonitor:
         self._jobs = jobs_registry
         self.control = control
         self._expired_cleaner = expired_cleaner
+        self._cancel_handler: Optional[CancelHandler] = None
+        self._cancel_task: Optional[asyncio.Task[None]] = None
         self._running = False
         self._tasks: list[asyncio.Task] = []
 
     def set_expired_cleaner(self, cleaner: ExpiredCleaner) -> None:
         self._expired_cleaner = cleaner
 
+    def set_cancel_handler(self, handler: CancelHandler) -> None:
+        self._cancel_handler = handler
+
+    async def _cancel_listener(self) -> None:
+        redis = get_redis_manager()
+        try:
+            async for raw in redis.subscribe("jobs:cancel"):
+                if not self._running:
+                    break
+                try:
+                    sig = JobCancelSignal.model_validate_json(raw)
+                except PydanticValidationError as exc:
+                    logger.warning(f"Dropped malformed job cancel signal: {exc}")
+                    continue
+                if self._cancel_handler is not None:
+                    await self._cancel_handler(sig)
+        except asyncio.CancelledError:
+            return
+        except Exception as exc:
+            logger.error(f"Job cancel listener failed: {exc}")
+
     def start(self) -> None:
         self._running = True
         self._tasks.append(asyncio.create_task(self._cleanup_loop()))
         self._tasks.append(asyncio.create_task(self._timeout_loop()))
         self._tasks.append(asyncio.create_task(self._tombstone_compaction_loop()))
+        if self._cancel_handler is not None and get_redis_manager().connected:
+            self._cancel_task = asyncio.create_task(self._cancel_listener())
         logger.info("LiveMonitor background tasks started")
 
     async def shutdown(self) -> None:
         self._running = False
+        if self._cancel_task is not None:
+            self._cancel_task.cancel()
+            try:
+                await self._cancel_task
+            except asyncio.CancelledError:
+                pass
+            self._cancel_task = None
         for task in self._tasks:
             task.cancel()
         if self._tasks:
@@ -61,9 +95,9 @@ class LiveMonitor:
     async def stream_progress(self, job_id: str) -> AsyncGenerator[str, None]:
         job = self._jobs.get(job_id)
         if not job:
-            redis = get_redis()
-            if redis.is_available:
-                cached = await redis.get_state(job_id)
+            redis = get_redis_manager()
+            if redis.connected:
+                cached = await redis.get(f"job:state:{job_id}")
                 if cached:
                     yield f"data: {cached}\n\n"
                     if _is_terminal_payload(cached):
@@ -128,14 +162,15 @@ class LiveMonitor:
     def _sweep_orphan_dirs(self) -> None:
         try:
             orphan_count = 0
-            for entry in list_files("tmp/downloads", "*"):
+            artifacts_dir = Settings.JOB_ARTIFACTS_DIR
+            for entry in list_files(artifacts_dir, "*"):
                 if not is_dir(str(entry)) or entry.name in self._jobs:
                     continue
                 try:
                     age_seconds = time.time() - entry.stat().st_mtime
                     if age_seconds <= Settings.PREMIUM_FILE_TTL + 86400:
                         continue
-                    delete(f"tmp/downloads/{entry.name}")
+                    delete(f"{artifacts_dir}/{entry.name}")
                     orphan_count += 1
                 except OSError as err:
                     logger.warning(f"Orphan directory removal failed for {entry.name}: {err}")

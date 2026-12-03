@@ -6,7 +6,8 @@ from collections import defaultdict
 from types import TracebackType
 from typing import Optional
 from src.config import Settings, setup_logger, exists, get_abs_path
-from src.helpers import AppError, ExternalServiceError, RateLimitError, get_redis
+from src.helpers import AppError, ExternalServiceError, RateLimitError
+from src.apps.redis import get_redis_manager
 from src.apps.system import ResourceLease, ResourcePermit, SystemManager, UserTier
 
 logger = setup_logger(Settings.LOG_DIR / "jobs.log", name="apps.jobs.control")
@@ -47,18 +48,59 @@ class JobControl:
         self.lock = asyncio.Lock()
         self.state_lock = StateLock()
         self.system_manager = system_manager
-        self.download_sem = asyncio.Semaphore(_positive_int(Settings.MAX_CONCURRENT_DOWNLOADS, 10))
-        self.encode_sem = asyncio.Semaphore(_positive_int(Settings.MAX_CONCURRENT_ENCODES, 2))
+        self._workload_sems: dict[str, asyncio.Semaphore] = {
+            "io": asyncio.Semaphore(_positive_int(Settings.MAX_CONCURRENT_IO, 10)),
+            "compute": asyncio.Semaphore(_positive_int(Settings.MAX_CONCURRENT_COMPUTE, 2)),
+            "light": asyncio.Semaphore(_positive_int(Settings.MAX_CONCURRENT_LIGHT, 4)),
+            "background": asyncio.Semaphore(_positive_int(Settings.MAX_CONCURRENT_BACKGROUND, 4)),
+        }
         self.global_sem = asyncio.Semaphore(_positive_int(Settings.MAX_QUEUE_DEPTH, 35))
         self.ip_active: dict[str, int] = defaultdict(int)
         self.user_active: dict[str, int] = defaultdict(int)
         self.dedup_index: dict[str, str] = {}
         self._governor_leases: dict[str, ResourceLease] = {}
         self._active_tokens: dict[str, float] = {}
+        self._active_tasks: dict[str, asyncio.Task[None]] = {}
+        self._active_pids: dict[str, list[tuple[int, list[str]]]] = {}
+
+    def register_task(self, job_id: str, task: asyncio.Task[None]) -> None:
+        self._active_tasks[job_id] = task
+
+    def unregister_task(self, job_id: str) -> None:
+        self._active_tasks.pop(job_id, None)
+
+    def get_task(self, job_id: str) -> Optional[asyncio.Task[None]]:
+        return self._active_tasks.get(job_id)
+
+    def register_pid(self, job_id: str, pid: int, cmd: list[str]) -> None:
+        entries = self._active_pids.setdefault(job_id, [])
+        if not any(existing_pid == pid for existing_pid, _ in entries):
+            entries.append((pid, list(cmd)))
+
+    def unregister_pid(self, job_id: str, pid: int) -> None:
+        entries = self._active_pids.get(job_id)
+        if entries is None:
+            return
+        remaining = [(p, c) for p, c in entries if p != pid]
+        if remaining:
+            self._active_pids[job_id] = remaining
+        else:
+            self._active_pids.pop(job_id, None)
+
+    def pop_pids(self, job_id: str) -> list[tuple[int, list[str]]]:
+        return self._active_pids.pop(job_id, [])
 
     @property
     def active_tokens(self) -> int:
         return len(self._active_tokens)
+
+    def get_workload_semaphore(self, workload_type: str) -> asyncio.Semaphore:
+        key = workload_type.strip().lower()
+        sem = self._workload_sems.get(key)
+        if sem is None:
+            sem = asyncio.Semaphore(_positive_int(Settings.MAX_CONCURRENT_JOBS, 20))
+            self._workload_sems[key] = sem
+        return sem
 
     async def acquire_resource_permit(
         self,
@@ -185,7 +227,7 @@ class JobControl:
                 raise RateLimitError(f"Too many active jobs ({limit} max for guest)")
         if not self.global_sem._value:
             raise RateLimitError(f"Queue full ({Settings.MAX_QUEUE_DEPTH} max). Try later.")
-        temp_path = "tmp/downloads"
+        temp_path = Settings.JOB_ARTIFACTS_DIR if exists(Settings.JOB_ARTIFACTS_DIR) else Settings.RAW_TEMP_DIR
         if exists(temp_path):
             temp_abs = get_abs_path(temp_path)
             free_gb = shutil.disk_usage(temp_abs).free / (1024 ** 3)
@@ -230,8 +272,8 @@ class JobControl:
                 current_owner = self.dedup_index.get(content_hash)
                 if job_id is None or current_owner == job_id:
                     self.dedup_index.pop(content_hash, None)
-                redis = get_redis()
-                if redis.is_available:
+                redis = get_redis_manager()
+                if redis.connected:
                     if job_id:
                         await redis.release_dedup(f"job:dedup:{content_hash}", job_id)
                     else:
