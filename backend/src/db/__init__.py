@@ -17,12 +17,15 @@ from .system import (
 T = TypeVar("T")
 
 __all__ = [
-    "AuthSession", "Base", "BaseStore", "DatabaseManager",
-    "IdentityRepository", "RevokedToken", "RevokedTokenRecord", "RevokedTokenRepository",
-    "SchemaBranch", "SchemaMigrator", "SessionRepository", "User", "UserIdentity",
-    "UserRepository", "active_tables", "create_tables", "discover_branches",
-    "ensure_schema_migrations", "get_db_manager", "get_session", "init_db",
-    "load_metadata", "session_scope", "shutdown_db", "system_table_names",
+    # helpers
+    "Base", "BaseStore", "SchemaBranch", "SchemaMigrator",
+    "active_tables", "discover_branches", "load_metadata", "system_table_names",
+    # manager.py
+    "DatabaseManager", "create_tables", "ensure_schema_migrations",
+    "get_db_manager", "get_session", "init_db", "session_scope", "shutdown_db",
+    # system
+    "AuthSession", "IdentityRepository", "RevokedToken", "RevokedTokenRecord",
+    "RevokedTokenRepository", "SessionRepository", "User", "UserIdentity", "UserRepository",
 ]
 
 def __getattr__(name: str) -> T:

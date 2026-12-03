@@ -3,13 +3,16 @@ from .origins import normalize_public_url, origin_from_url, origin_key
 from .process import CliTunnelProcess
 
 __all__ = [
+    # installer.py
     "BIN_DIR_REL",
-    "CliTunnelProcess",
     "NotifyCallback",
     "TunnelInstaller",
     "detect_platform",
     "executable_name",
+    # origins.py
     "normalize_public_url",
     "origin_from_url",
     "origin_key",
+    # process.py
+    "CliTunnelProcess",
 ]

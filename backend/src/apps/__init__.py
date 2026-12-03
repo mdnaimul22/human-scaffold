@@ -5,22 +5,31 @@ from typing import TypeVar
 T = TypeVar("T")
 
 _MANAGERS: dict[str, str] = {
+    # auth
     "AuthManager": ".auth",
     "get_auth_manager": ".auth",
+    # certbot
     "CertbotManager": ".certbot",
     "get_certbot_manager": ".certbot",
+    # docker
     "DockerManager": ".docker",
     "get_docker_manager": ".docker",
+    # git
     "GitManager": ".git",
     "get_git_manager": ".git",
+    # jobs
     "JobManager": ".jobs",
     "get_job_manager": ".jobs",
+    # nginx
     "NginxManager": ".nginx",
     "get_nginx_manager": ".nginx",
+    # system
     "SystemManager": ".system",
     "get_system_manager": ".system",
+    # tunnel
     "TunnelManager": ".tunnel",
     "get_tunnel_manager": ".tunnel",
+    # waf
     "WAFManager": ".waf",
 }
 

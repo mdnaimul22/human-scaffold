@@ -44,15 +44,20 @@ from .system import (
 )
 
 __all__ = [
+    # auth.py
     "RegisterRequest", "LoginRequest", "GoogleLoginRequest",
     "GoogleAuthUrlResponse", "GoogleCallbackRequest", "TokenResponse",
     "RefreshRequest", "ForgotPasswordRequest", "ResetPasswordRequest",
     "ChangePasswordRequest", "UpdateProfileRequest", "AuthTokenResponse",
     "RegisterResponse", "UserProfileResponse", "GoogleUserInfo",
+    # common.py
     "StatusResponse", "PaginatedResponse",
+    # agent.py
     "AgentProfile", "ToolCallRecord", "BaseAgentOutput",
     "AgentOutput", "AgentRequest", "AgentResponse",
+    # jobs.py
     "JobStatus", "JobResponse", "JobProgress", "HealthResponse",
+    # system.py
     "ServiceStatus", "LivenessStatus", "SubsystemStatus", "ReadinessStatus",
     "RootMetadataResponse", "LivenessResponse", "SubsystemHealthReport",
     "StorageHealthReport", "ReadinessChecks", "ReadinessResponse",

@@ -11,12 +11,14 @@ from .helpers import (
 from .manager import CertbotManager, get_certbot_manager
 
 __all__ = [
+    # helpers
     "Auditor",
     "CERTIFICATE_BUNDLE_ADAPTER",
     "CertificateBundle",
-    "CertbotManager",
     "Issuer",
     "SSL_AUDIT_REPORT_ADAPTER",
     "SslAuditReport",
+    # manager.py
+    "CertbotManager",
     "get_certbot_manager",
 ]

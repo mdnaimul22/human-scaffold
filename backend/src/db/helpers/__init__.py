@@ -8,7 +8,13 @@ from .registry import (
 from .store import BaseStore
 
 __all__ = [
-    "Base", "BaseStore", "NAMING_CONVENTION", "SYSTEM_BRANCH", "SchemaBranch",
-    "SchemaMigrator", "active_tables", "branch_tables", "discover_branches",
-    "load_metadata", "system_table_names", "utc_now", "uuid_hex",
+    # base.py
+    "NAMING_CONVENTION", "Base", "utc_now", "uuid_hex",
+    # migrations.py
+    "SchemaMigrator",
+    # registry.py
+    "SYSTEM_BRANCH", "SchemaBranch", "active_tables",
+    "branch_tables", "discover_branches", "load_metadata", "system_table_names",
+    # store.py
+    "BaseStore",
 ]

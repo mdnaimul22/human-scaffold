@@ -9,12 +9,14 @@ from .schema import (
 )
 
 __all__ = [
-    "ProxyCacheFile",
+    # manager.py
     "ProxyManager",
+    "get_proxy_manager",
+    # schema
+    "ProxyCacheFile",
     "ProxyPersistedState",
     "ProxyProviderType",
     "ProxyState",
     "ProxyStatus",
-    "get_proxy_manager",
     "normalize_proxy_provider",
 ]

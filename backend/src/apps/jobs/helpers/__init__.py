@@ -9,22 +9,29 @@ from .job_worker import JobWorker
 from .live_monitor import LiveMonitor
 
 __all__ = [
+    # job_control.py
     "JobControl",
     "StateLock",
+    "_positive_int",
+    # job_journal.py
     "JobJournalStore",
     "JobRecord",
     "RecoveryPlan",
     "plan_recovery",
     "sanitize_client_error",
+    # job_results.py
+    "JobResults",
+    # job_runner.py
+    "JobRunner",
+    "_command_matches",
     "kill_stale_tree",
     "kill_stale_tree_async",
-    "_command_matches",
-    "_positive_int",
-    "JobResults",
-    "JobRunner",
+    # job_submission.py
     "JobSubmission",
     "compute_canonical_job_hash",
     "resolve_stream_lane",
+    # job_worker.py
     "JobWorker",
+    # live_monitor.py
     "LiveMonitor",
 ]

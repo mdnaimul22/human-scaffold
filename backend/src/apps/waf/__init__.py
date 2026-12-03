@@ -5,7 +5,9 @@ from typing import TypeVar
 T = TypeVar("T")
 
 _LAZY_EXPORTS: dict[str, str] = {
+    # manager.py
     "WAFManager": ".manager",
+    # schema
     "ThreatCategory": ".schema",
     "RuleMatch": ".schema",
     "InspectionResult": ".schema",

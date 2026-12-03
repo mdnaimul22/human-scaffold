@@ -237,7 +237,7 @@ class ProxyManager:
         if not Settings.PROXY:
             self._state = ProxyState.STANDBY
             self._persist_state()
-            logger.info("ProxyManager running in standby (PROXY=false); watching env/.1p2r3o4x5y6")
+            logger.info(f"ProxyManager running in standby (PROXY=false); watching {Settings.PROXY_CONFIG_FILE}")
             return True
         return await self.activate_async(force_refresh=False)
 

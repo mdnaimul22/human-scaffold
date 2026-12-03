@@ -3,7 +3,8 @@ import re
 
 from . import files
 
-_DEFAULT_DOTENV_PATH: str = ".env"
+_DEFAULT_DOTENV_PATH: str = "env/.env"
+_DEFAULT_DOTENV_EXAMPLE_PATH: str = "env/.env.example"
 
 
 def parse_env_dict(path: str) -> dict[str, str]:
@@ -36,9 +37,9 @@ def load_dotenv(*paths: str, override: bool = False) -> None:
     for p in target_paths:
         if files.exists(p):
             _parse_env_file(p, override=override)
-        elif p == _DEFAULT_DOTENV_PATH and files.exists(".env.example"):
+        elif p == _DEFAULT_DOTENV_PATH and files.exists(_DEFAULT_DOTENV_EXAMPLE_PATH):
             try:
-                files.write_text(p, files.read_text(".env.example"))
+                files.write_text(p, files.read_text(_DEFAULT_DOTENV_EXAMPLE_PATH))
                 _parse_env_file(p, override=override)
             except Exception:
                 pass

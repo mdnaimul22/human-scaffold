@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pydantic import ValidationError as PydanticValidationError
 from pydantic_ai.models import Model
 from src.config import Settings, setup_logger, read_text, read_yaml, exists, list_files, get_rel_path
 from src.schema import AgentProfile, AgentOutput
@@ -30,9 +31,10 @@ class AgentFactory:
         if not exists(yaml_path):
             raise NotFoundError(f"Agent config YAML not found: {yaml_path}")
         data = read_yaml(yaml_path)
-        if not isinstance(data, dict):
-            raise ValidationError(f"Invalid YAML content in {yaml_path}, expected dictionary")
-        profile = AgentProfile.model_validate(data)
+        try:
+            profile = AgentProfile.model_validate(data)
+        except PydanticValidationError as exc:
+            raise ValidationError(f"Invalid YAML content in {yaml_path}: {exc}") from exc
         self.register(profile)
         return profile
 

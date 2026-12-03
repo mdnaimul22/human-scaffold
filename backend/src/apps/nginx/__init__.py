@@ -5,8 +5,10 @@ from typing import TypeVar
 T = TypeVar("T")
 
 _LAZY_EXPORTS: dict[str, str] = {
+    # manager.py
     "NginxManager": ".manager",
     "get_nginx_manager": ".manager",
+    # schema
     "NginxState": ".schema",
     "NginxStatus": ".schema",
     "VHostSpec": ".schema",

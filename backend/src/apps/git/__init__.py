@@ -5,8 +5,10 @@ from typing import TypeVar
 T = TypeVar("T")
 
 _LAZY_EXPORTS: dict[str, str] = {
+    # manager.py
     "GitManager": ".manager",
     "get_git_manager": ".manager",
+    # schema
     "AutomationConfig": ".schema",
     "CommitMessages": ".schema",
     "ConfigReloadDiff": ".schema",

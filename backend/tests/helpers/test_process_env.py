@@ -7,7 +7,7 @@ from src.helpers import get_ffmpeg_process_env, inject_gpu_library_env
 
 
 def test_system_settings_90_percent_defaults() -> None:
-    assert Settings.SYSTEM_CONFIG_FILE == "env/.1y2s3t4e5m"
+    assert Settings.SYSTEM_CONFIG_FILE == "env/.system"
     assert Settings.SYSTEM_MAX_CPU_USAGE_PERCENT == 90.0
     assert Settings.SYSTEM_MAX_RAM_USAGE_PERCENT == 90.0
     assert Settings.SYSTEM_GPU_MAX_VRAM_USAGE_PERCENT == 90.0

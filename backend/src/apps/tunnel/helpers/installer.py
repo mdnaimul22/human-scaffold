@@ -18,6 +18,8 @@ NotifyCallback = Callable[[TunnelEventType, str, Optional[str]], None]
 BIN_DIR_REL = "data/apps/tunnel/bin"
 _CLOUDFLARED_BASE_URL = "https://github.com/cloudflare/cloudflared/releases/latest/download"
 _TAILSCALE_PACKAGES_URL = "https://pkgs.tailscale.com/stable/?v=latest"
+_MAX_DOWNLOAD_BYTES = 128 * 1024 * 1024
+_MAX_INDEX_BYTES = 2 * 1024 * 1024
 
 
 def detect_platform() -> tuple[str, str]:
@@ -59,7 +61,7 @@ def _download_atomic(url: str, dest_rel: str, notify: Optional[NotifyCallback] =
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "ScaffoldTunnelInstaller/1.0"})
         with urllib.request.urlopen(req, timeout=90) as resp:
-            payload = resp.read()
+            payload = resp.read(_MAX_DOWNLOAD_BYTES)
         write_bytes(tmp_rel, payload)
         abs_tmp = get_abs_path(tmp_rel)
         abs_dest = get_abs_path(dest_rel)
@@ -86,7 +88,7 @@ def _extract_tar_binaries(archive_rel: str, dest_dir_rel: str, names: set[str]) 
                 continue
             target_rel = f"{dest_dir_rel}/{executable_name(base_name)}"
             with stream:
-                write_bytes(target_rel, stream.read())
+                write_bytes(target_rel, stream.read(_MAX_DOWNLOAD_BYTES))
             abs_target = get_abs_path(target_rel)
             _chmod_exec(abs_target)
             extracted[base_name] = abs_target
@@ -149,7 +151,7 @@ class TunnelInstaller:
         req = urllib.request.Request(_TAILSCALE_PACKAGES_URL, headers={"User-Agent": "ScaffoldTunnelInstaller/1.0"})
         try:
             with urllib.request.urlopen(req, timeout=30) as resp:
-                html = resp.read().decode("utf-8", errors="replace")
+                html = resp.read(_MAX_INDEX_BYTES).decode("utf-8", errors="replace")
         except Exception as err:
             raise ExternalServiceError("Tailscale", f"Failed querying Tailscale package index: {err}") from err
         match = re.search(rf'href="([^"]*tailscale_[^"]+_{re.escape(arch)}\.tgz)"', html)

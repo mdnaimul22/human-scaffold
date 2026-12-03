@@ -16,7 +16,7 @@ os.environ["APP_ENV"] = "testing"
 os.environ["JWT_SECRET"] = "test-secret-key-for-automated-tests"
 
 
-@pytest_asyncio.fixture(autouse=True)
+@pytest_asyncio.fixture
 async def setup_test_database():
     try:
         from src.routers.auth import _register_limiter, _login_limiter, _reset_limiter
@@ -44,7 +44,7 @@ async def setup_test_database():
 
 
 @pytest_asyncio.fixture
-async def client():
+async def client(setup_test_database):
     from httpx import AsyncClient, ASGITransport
     from main import app
     transport = ASGITransport(app=app)
@@ -53,7 +53,7 @@ async def client():
 
 
 @pytest_asyncio.fixture
-async def db_session():
+async def db_session(setup_test_database):
     from src.db import get_session
     async for session in get_session():
         yield session

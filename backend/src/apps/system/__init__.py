@@ -28,6 +28,7 @@ from .schema import (
 from .manager import SystemManager, get_system_manager
 
 __all__ = [
+    # schema
     "CircuitState",
     "CpuTelemetry",
     "EncoderCircuitState",
@@ -44,7 +45,6 @@ __all__ = [
     "ResourceCapacity",
     "ResourceLease",
     "ResourcePermit",
-    "SystemManager",
     "SystemResourceBudget",
     "SystemStatusSnapshot",
     "ThreadBudgetDecision",
@@ -53,5 +53,7 @@ __all__ = [
     "UserTier",
     "WorkloadProfile",
     "WorkloadType",
+    # manager.py
+    "SystemManager",
     "get_system_manager",
 ]

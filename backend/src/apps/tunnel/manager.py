@@ -296,7 +296,7 @@ class TunnelManager:
         if not Settings.TUNNEL:
             self._state = TunnelState.STANDBY
             self._persist_state()
-            logger.info("TunnelManager running in standby (TUNNEL=false); watching env/.1t2u3n4n5e6l7")
+            logger.info(f"TunnelManager running in standby (TUNNEL=false); watching {Settings.TUNNEL_CONFIG_FILE}")
             return None
         return await self.activate_async()
 

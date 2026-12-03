@@ -10,13 +10,15 @@ from .schema import (
 )
 
 __all__ = [
+    # manager.py
+    "TunnelManager",
+    "get_tunnel_manager",
+    # schema
     "TunnelEvent",
     "TunnelEventType",
-    "TunnelManager",
     "TunnelPersistedState",
     "TunnelProvider",
     "TunnelState",
     "TunnelStatus",
-    "get_tunnel_manager",
     "normalize_provider",
 ]

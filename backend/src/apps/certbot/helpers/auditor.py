@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from cryptography import x509
 from src.config import Settings, setup_logger, sys_is_file, sys_read_bytes
-from src.helpers import ValidationError
+from src.helpers import ValidationError, get_now_iso, get_now_utc
 from .schema import CertificateBundle, SslAuditReport
 
 logger = setup_logger(Settings.LOG_DIR / "certbot.log", name="apps.certbot.auditor")
@@ -42,7 +41,7 @@ class Auditor:
             pem_data = sys_read_bytes(target_cert)
             cert = x509.load_pem_x509_certificate(pem_data)
             expiry_utc = cert.not_valid_after_utc
-            now_utc = datetime.now(timezone.utc)
+            now_utc = get_now_utc()
             delta = expiry_utc - now_utc
             days_remaining = delta.days
             expires_at = expiry_utc.isoformat()
@@ -98,5 +97,5 @@ class Auditor:
             all_valid=all_valid,
             requires_action=requires_action,
             action_domains=action_domains,
-            audited_at=datetime.now(timezone.utc).isoformat(),
+            audited_at=get_now_iso(),
         )

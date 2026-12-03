@@ -7,14 +7,21 @@ from .upstream import UpstreamEngine, UpstreamResolver
 from .watcher import ConfigWatcher
 
 __all__ = [
+    # classifier.py
     "ChangeClassifier",
+    # commit.py
     "CommitEngine",
-    "ConfigWatcher",
+    # forwarder.py
     "ForwardEngine",
-    "OrphanEngine",
-    "ProjectRegistry",
-    "UpstreamEngine",
-    "UpstreamResolver",
     "load_memory",
     "save_memory",
+    # orphan.py
+    "OrphanEngine",
+    # project.py
+    "ProjectRegistry",
+    # upstream.py
+    "UpstreamEngine",
+    "UpstreamResolver",
+    # watcher.py
+    "ConfigWatcher",
 ]
