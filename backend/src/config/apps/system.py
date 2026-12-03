@@ -13,6 +13,7 @@ class SystemSettings(BaseSettings):
     SYSTEM_CPU_EWMA_ALPHA: float = Field(default=0.4, gt=0.0, le=1.0, validation_alias="SYSTEM_CPU_EWMA_ALPHA")
     SYSTEM_LOAD_RECOVERY_STREAK: int = Field(default=3, ge=1, le=20, validation_alias="SYSTEM_LOAD_RECOVERY_STREAK")
     SYSTEM_LOAD_HYSTERESIS_PCT: float = Field(default=5.0, ge=0.0, le=20.0, validation_alias="SYSTEM_LOAD_HYSTERESIS_PCT")
+    SYSTEM_LOAD_TRANSITION_COOLDOWN_SEC: float = Field(default=120.0, ge=0.0, le=600.0, validation_alias="SYSTEM_LOAD_TRANSITION_COOLDOWN_SEC")
 
     SYSTEM_MAX_CPU_USAGE_PERCENT: float = Field(default=90.0, ge=10.0, le=100.0, validation_alias="SYSTEM_MAX_CPU_USAGE_PERCENT")
     SYSTEM_RESERVED_CPU_CORES: int = Field(default=1, ge=0, le=64, validation_alias="SYSTEM_RESERVED_CPU_CORES")
@@ -37,6 +38,9 @@ class SystemSettings(BaseSettings):
     SYSTEM_GPU_MAX_VRAM_USAGE_PERCENT: float = Field(default=90.0, ge=10.0, le=100.0, validation_alias="SYSTEM_GPU_MAX_VRAM_USAGE_PERCENT")
     SYSTEM_GPU_MIN_FREE_VRAM_MB: int = Field(default=512, ge=64, validation_alias="SYSTEM_GPU_MIN_FREE_VRAM_MB")
     SYSTEM_GPU_MAX_TEMP_C: int = Field(default=83, ge=40, le=110, validation_alias="SYSTEM_GPU_MAX_TEMP_C")
+    SYSTEM_GPU_TEMP_HYSTERESIS_C: int = Field(default=8, ge=0, le=25, validation_alias="SYSTEM_GPU_TEMP_HYSTERESIS_C")
+    SYSTEM_GPU_RECOVERY_STREAK: int = Field(default=3, ge=1, le=20, validation_alias="SYSTEM_GPU_RECOVERY_STREAK")
+    SYSTEM_GPU_TRANSITION_COOLDOWN_SEC: float = Field(default=120.0, ge=0.0, le=600.0, validation_alias="SYSTEM_GPU_TRANSITION_COOLDOWN_SEC")
 
     SYSTEM_GPU_MAX_UTIL_PERCENT: float = Field(default=90.0, ge=10.0, le=100.0, validation_alias="SYSTEM_GPU_MAX_UTIL_PERCENT")
     SYSTEM_GPU_MAX_SESSIONS: int = Field(default=3, ge=1, le=32, validation_alias="SYSTEM_GPU_MAX_SESSIONS")

@@ -66,7 +66,7 @@ def _resolve_user_tier(job: JobRecord) -> UserTier:
 
 
 def _handle_execution_anomaly(sys_mgr: SystemManager, permit: Optional[ResourcePermit], err: Exception) -> None:
-    if permit is not None and permit.gpu_enabled:
+    if permit is not None and getattr(permit, "gpu_enabled", False):
         err_lower = str(err).lower()
         if any(tok in err_lower for tok in ("cuda", "gpu", "libcuda", "nvcuda", "hwaccel", "out of memory")):
             sys_mgr.notify_hardware_anomaly("gpu", str(err)[:200])
@@ -120,11 +120,16 @@ class JobWorker:
         permit_ref: Optional[ResourcePermit] = None
         user_tier = _resolve_user_tier(job)
         try:
-            async with self.control.global_sem:
+            async with self.control.pool_slot(effective_workload) as pool:
                 if await _is_canceled(job):
                     job.cancel()
                     return
-                job.update(0, f"Leasing resources ({effective_workload})", JobStatus.LEASING)
+                job.update(
+                    0,
+                    f"Leasing resources ({effective_workload})",
+                    JobStatus.LEASING,
+                    metadata={"worker_pool": pool.name},
+                )
                 permit = await self.control.acquire_resource_permit(
                     workload_type=effective_workload,
                     job_id=job.job_id,
@@ -150,9 +155,15 @@ class JobWorker:
                     args,
                     call_kwargs,
                     register_pid=lambda pid, cmd: self.control.register_pid(job.job_id, pid, cmd),
+                    mark_complete=False,
                 )
-                if output and job.status == JobStatus.COMPLETE:
+                if output and not job.is_terminal:
+                    if await _is_canceled(job):
+                        job.cancel()
+                        return
                     await self._commit_job_success(job, permit, output)
+                elif not job.is_terminal and output == "":
+                    job.complete(output)
         except asyncio.CancelledError:
             await _kill_job_pids(self.control, job.job_id)
             if not job.is_terminal:
@@ -185,13 +196,18 @@ class JobWorker:
         total_stages = len(stages)
         stage_output: Optional[str] = None
         try:
-            async with self.control.global_sem:
-                for idx, (label, stage_workload, stage_fn) in enumerate(stages):
+            for idx, (label, stage_workload, stage_fn) in enumerate(stages):
+                async with self.control.pool_slot(stage_workload) as pool:
                     if await _is_canceled(job):
                         job.cancel()
                         return None
                     base_pct = int((idx / total_stages) * 95)
-                    job.update(base_pct, f"Leasing resources ({stage_workload})", JobStatus.LEASING)
+                    job.update(
+                        base_pct,
+                        f"Leasing resources ({stage_workload})",
+                        JobStatus.LEASING,
+                        metadata={"worker_pool": pool.name},
+                    )
                     lease = await self.control.acquire_resource_token(
                         workload_type=stage_workload,
                         job_id=job.job_id,
@@ -209,21 +225,20 @@ class JobWorker:
                         stage_fn,
                         stage_args,
                         register_pid=lambda pid, cmd: self.control.register_pid(job.job_id, pid, cmd),
+                        mark_complete=False,
                     )
                     await self.control.release_resource_token(job.job_id)
                     active_token = False
-                    if not result or job.status != JobStatus.COMPLETE:
+                    if not result or job.is_terminal:
                         return None
                     stage_output = result
-                    if idx < total_stages - 1:
-                        job.status = JobStatus.PROCESSING
 
-                if not stage_output:
-                    return None
-                job.update(99, "Committing artifacts", JobStatus.COMMITTING)
-                await self.results.record_file(job, stage_output)
-                job.complete(stage_output)
-                return stage_output
+            if not stage_output:
+                return None
+            job.update(99, "Committing artifacts", JobStatus.COMMITTING)
+            await self.results.record_file(job, stage_output)
+            job.complete(stage_output)
+            return stage_output
         except asyncio.CancelledError:
             await _kill_job_pids(self.control, job.job_id)
             if not job.is_terminal:

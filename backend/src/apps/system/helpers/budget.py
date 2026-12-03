@@ -208,8 +208,18 @@ class ResourceBudgetCalculator:
         user_tier: UserTier,
         budget: SystemResourceBudget,
         ledger: LedgerCommitmentSnapshot,
+        unmaterialized_ram_mb: Optional[int] = None,
     ) -> tuple[Optional[int], Optional[str]]:
-        free_ram_budget = max(0, budget.usable_ram_mb - ledger.committed_ram_mb)
+        if unmaterialized_ram_mb is None:
+            free_ram_budget = max(0, budget.usable_ram_mb - ledger.committed_ram_mb)
+        else:
+            static_ram_cap = min(
+                int(budget.total_ram_mb * (Settings.SYSTEM_MAX_RAM_USAGE_PERCENT / 100.0)),
+                max(0, budget.total_ram_mb - Settings.SYSTEM_MIN_FREE_RAM_MB),
+            )
+            logical_free = max(0, static_ram_cap - ledger.committed_ram_mb)
+            physical_free = max(0, budget.usable_ram_mb - unmaterialized_ram_mb)
+            free_ram_budget = min(logical_free, physical_free)
         desired_ram = min(self.tier_ram_mb(user_tier), profile.max_ram_mb)
         if free_ram_budget >= desired_ram:
             return desired_ram, None
@@ -235,6 +245,7 @@ class ResourceBudgetCalculator:
         unmaterialized_vram_mb: int,
         slot_capacity: int,
         device_available: bool = True,
+        unmaterialized_ram_mb: Optional[int] = None,
     ) -> tuple[Optional[PermitAllocationDecision], Optional[str]]:
         gpu_enabled, gpu_dev_id, alloc_vram_mb, downgrade_reason, exclusive_deny = self._evaluate_gpu_allocation(
             profile=profile,
@@ -267,7 +278,7 @@ class ResourceBudgetCalculator:
             return None, cpu_err
 
         allocated_ram_mb, ram_err = self._compute_ram_allocation(
-            profile, user_tier, budget, ledger,
+            profile, user_tier, budget, ledger, unmaterialized_ram_mb=unmaterialized_ram_mb,
         )
         if allocated_ram_mb is None:
             return None, ram_err

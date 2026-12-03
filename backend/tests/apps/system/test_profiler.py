@@ -93,6 +93,7 @@ def test_profiler_gpu_health_states_and_non_mutating_circuit_check(monkeypatch: 
     assert profiler.evaluate_gpu_health(_make_snapshot(accelerator_verified=False), breaker)[0] == GpuHealthState.CAPABILITY_FAILED
     assert profiler.evaluate_gpu_health(_make_snapshot(gpu_enabled=False), breaker)[0] == GpuHealthState.UNAVAILABLE
     assert profiler.evaluate_gpu_health(_make_snapshot(temp_c=88), breaker)[0] == GpuHealthState.THERMAL_THROTTLED
+    profiler.reset_hysteresis()
     assert profiler.evaluate_gpu_health(_make_snapshot(gpu_util_pct=92.0), breaker)[0] == GpuHealthState.UTIL_SATURATED
     assert profiler.evaluate_gpu_health(_make_snapshot(free_vram_mb=300), breaker)[0] == GpuHealthState.VRAM_PRESSURED
     assert profiler.evaluate_gpu_health(_make_snapshot(free_vram_mb=700, total_vram_mb=8192), breaker)[0] == GpuHealthState.VRAM_PRESSURED
@@ -105,3 +106,27 @@ def test_profiler_gpu_health_states_and_non_mutating_circuit_check(monkeypatch: 
 
     monkeypatch.setattr(Settings, "SYSTEM_GPU_ENABLED", False)
     assert profiler.evaluate_gpu_health(_make_snapshot(), breaker)[0] == GpuHealthState.DISABLED
+
+
+def test_profiler_gpu_thermal_hysteresis_prevents_flapping(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Settings, "SYSTEM_GPU_MAX_TEMP_C", 83)
+    monkeypatch.setattr(Settings, "SYSTEM_GPU_TEMP_HYSTERESIS_C", 8)
+    monkeypatch.setattr(Settings, "SYSTEM_GPU_RECOVERY_STREAK", 3)
+    profiler = HardwareProfiler()
+
+    assert profiler.evaluate_gpu_health(_make_snapshot(temp_c=80))[0] == GpuHealthState.HEALTHY
+
+    state, reason = profiler.evaluate_gpu_health(_make_snapshot(temp_c=83))
+    assert state == GpuHealthState.THERMAL_THROTTLED
+    assert ">=83C" in reason
+
+    for warm_temp in (82, 79, 76):
+        state, reason = profiler.evaluate_gpu_health(_make_snapshot(temp_c=warm_temp))
+        assert state == GpuHealthState.THERMAL_THROTTLED
+        assert "hysteresis" in reason
+
+    assert profiler.evaluate_gpu_health(_make_snapshot(temp_c=75))[0] == GpuHealthState.THERMAL_THROTTLED
+    assert profiler.evaluate_gpu_health(_make_snapshot(temp_c=75))[0] == GpuHealthState.THERMAL_THROTTLED
+    state, reason = profiler.evaluate_gpu_health(_make_snapshot(temp_c=75))
+    assert state == GpuHealthState.HEALTHY
+    assert reason == "healthy"

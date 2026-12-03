@@ -25,6 +25,7 @@ class BaseAppSettings(BaseSettings):
     # Server & Domains
     API_HOST: str = Field(default="127.0.0.1", validation_alias="API_HOST")
     API_PORT: int = Field(default=8000, validation_alias="API_PORT")
+    APP_RELOAD: bool = Field(default=False, validation_alias="APP_RELOAD")
     FRONTEND_URL: str = Field(default="http://localhost:3000", validation_alias="FRONTEND_URL")
     FRONTEND_PORT: int = Field(default=3000, validation_alias="FRONTEND_PORT")
     BACKEND_DOMAIN: str = Field(default="127.0.0.1", validation_alias="BACKEND_DOMAIN")

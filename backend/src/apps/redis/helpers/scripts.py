@@ -25,6 +25,37 @@ _DEDUP_RELEASE_LUA = (
     "end"
 )
 
+_QUOTA_ACQUIRE_LUA = (
+    "local n = #KEYS\n"
+    "for i = 1, n do\n"
+    "    local cur = tonumber(redis.call('GET', KEYS[i]) or '0')\n"
+    "    local lim = tonumber(ARGV[i])\n"
+    "    if cur >= lim then\n"
+    "        return {0, i}\n"
+    "    end\n"
+    "end\n"
+    "local ttl = tonumber(ARGV[n + 1])\n"
+    "for i = 1, n do\n"
+    "    redis.call('INCR', KEYS[i])\n"
+    "    if ttl and ttl > 0 then\n"
+    "        redis.call('EXPIRE', KEYS[i], ttl)\n"
+    "    end\n"
+    "end\n"
+    "return {1, 0}"
+)
+
+_QUOTA_RELEASE_LUA = (
+    "for i = 1, #KEYS do\n"
+    "    local cur = tonumber(redis.call('GET', KEYS[i]) or '0')\n"
+    "    if cur > 1 then\n"
+    "        redis.call('DECR', KEYS[i])\n"
+    "    else\n"
+    "        redis.call('DEL', KEYS[i])\n"
+    "    end\n"
+    "end\n"
+    "return 1"
+)
+
 
 class RedisScripts:
     def __init__(self, pool: RedisPool) -> None:
@@ -88,3 +119,36 @@ class RedisScripts:
             return bool(raw)
         except Exception as exc:
             raise ExternalServiceError("Redis", f"Redis release_dedup failed for '{key}': {exc}") from exc
+
+    async def acquire_concurrency_quota(
+        self,
+        keys: tuple[str, ...],
+        limits: tuple[int, ...],
+        ttl: int = 1860,
+    ) -> tuple[bool, int]:
+        if not keys or len(keys) != len(limits):
+            raise ValidationError("keys and limits must be non-empty and equal length")
+        client = self._pool.require_client()
+        qualified = [self._pool.qualify(k) for k in keys]
+        args = [str(lim) for lim in limits] + [str(ttl)]
+        try:
+            compiled = self._compile(client, _QUOTA_ACQUIRE_LUA)
+            raw = await compiled(keys=qualified, args=args)
+        except Exception as exc:
+            raise ExternalServiceError("Redis", f"Redis acquire_concurrency_quota failed: {exc}") from exc
+        match raw:
+            case [allowed, rejected_idx]:
+                return bool(allowed), int(rejected_idx)
+            case _:
+                raise ValidationError("Unexpected acquire_concurrency_quota payload")
+
+    async def release_concurrency_quota(self, keys: tuple[str, ...]) -> None:
+        if not keys:
+            return
+        client = self._pool.require_client()
+        qualified = [self._pool.qualify(k) for k in keys]
+        try:
+            compiled = self._compile(client, _QUOTA_RELEASE_LUA)
+            await compiled(keys=qualified, args=[])
+        except Exception as exc:
+            raise ExternalServiceError("Redis", f"Redis release_concurrency_quota failed: {exc}") from exc

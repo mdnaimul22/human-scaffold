@@ -9,6 +9,7 @@ from src.apps.redis import get_redis_manager
 from src.schema import JobCancelSignal, JobProgress, JobStatus
 from .control import JobControl
 from .journal import JobRecord
+from .runner import kill_stale_tree_async
 
 logger = setup_logger(Settings.LOG_DIR / "jobs.log", name="jobs.monitor")
 
@@ -48,22 +49,30 @@ class LiveMonitor:
         self._cancel_handler = handler
 
     async def _cancel_listener(self) -> None:
-        redis = get_redis_manager()
-        try:
-            async for raw in redis.subscribe("jobs:cancel"):
+        backoff = 0.05
+        while self._running:
+            redis = get_redis_manager()
+            try:
+                async for raw in redis.subscribe("jobs:cancel"):
+                    if not self._running:
+                        return
+                    backoff = 0.05
+                    try:
+                        sig = JobCancelSignal.model_validate_json(raw)
+                    except PydanticValidationError as exc:
+                        logger.warning(f"Dropped malformed job cancel signal: {exc}")
+                        continue
+                    if self._cancel_handler is not None:
+                        await self._cancel_handler(sig)
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:
                 if not self._running:
-                    break
-                try:
-                    sig = JobCancelSignal.model_validate_json(raw)
-                except PydanticValidationError as exc:
-                    logger.warning(f"Dropped malformed job cancel signal: {exc}")
-                    continue
-                if self._cancel_handler is not None:
-                    await self._cancel_handler(sig)
-        except asyncio.CancelledError:
-            return
-        except Exception as exc:
-            logger.error(f"Job cancel listener failed: {exc}")
+                    return
+                logger.error(f"Job cancel listener failed; reconnecting in {backoff:.2f}s: {exc}")
+            if self._running:
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2.0, 5.0)
 
     def start(self) -> None:
         self._running = True
@@ -179,24 +188,39 @@ class LiveMonitor:
         except OSError as err:
             logger.debug(f"Orphan cleanup skipped: {err}")
 
+    async def _abort_timed_out_job(self, job: JobRecord, now: float) -> None:
+        job.cancel_event.set()
+        job.status = JobStatus.TIMEOUT
+        job.error = "The operation timed out"
+        job.message = job.error
+        job.completed_at = now
+        job._update_count += 1
+        job._signal()
+        with job_context(job.job_id):
+            logger.warning("Timed out")
+        for pid, cmd in self.control.pop_pids(job.job_id):
+            await kill_stale_tree_async(pid, cmd)
+        task = self.control.get_task(job.job_id)
+        if task is not None and not task.done():
+            task.cancel()
+        await self.control.release_resource_token(job.job_id)
+
+    async def _sweep_timed_out_jobs(self, now: Optional[float] = None) -> int:
+        current = now if now is not None else time.monotonic()
+        timed_out = 0
+        for job in list(self._jobs.values()):
+            if job.status != JobStatus.PROCESSING or not job.started_at:
+                continue
+            if (current - job.started_at) > Settings.JOB_MAX_RUNTIME:
+                await self._abort_timed_out_job(job, current)
+                timed_out += 1
+        return timed_out
+
     async def _timeout_loop(self) -> None:
         while self._running:
             await _ticker_interval(30)
             try:
-                now = time.monotonic()
-                for job in list(self._jobs.values()):
-                    if job.status != JobStatus.PROCESSING or not job.started_at:
-                        continue
-                    if (now - job.started_at) > Settings.JOB_MAX_RUNTIME:
-                        job.status = JobStatus.TIMEOUT
-                        job.error = "The operation timed out"
-                        job.message = job.error
-                        job.completed_at = now
-                        job._update_count += 1
-                        job._signal()
-                        with job_context(job.job_id):
-                            logger.warning("Timed out")
-                        asyncio.create_task(self.control.release_resource_token(job.job_id))
+                await self._sweep_timed_out_jobs()
             except asyncio.CancelledError:
                 break
             except Exception as e:

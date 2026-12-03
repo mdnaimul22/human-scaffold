@@ -24,7 +24,7 @@ def _extract_meta_owner(progress: JobProgress) -> Optional[str]:
 def _check_job_owner(owner_id: Optional[str], requester_id: Optional[str], is_admin: bool) -> None:
     if is_admin:
         return
-    if owner_id is not None and owner_id != requester_id:
+    if requester_id is not None and (owner_id is None or owner_id != requester_id):
         raise PermissionDeniedError("Not authorized to access this job")
 
 
@@ -98,6 +98,9 @@ class JobService:
     def get_active_count(self) -> int:
         return self._jobs().active_count()
 
+    def get_pool_stats(self) -> dict[str, dict[str, int | bool | str]]:
+        return self._jobs().get_pool_stats()
+
     async def stream_events(
         self,
         request: Request,
@@ -115,8 +118,9 @@ class JobService:
             _check_job_owner(job.user_id, requester_id, is_admin)
         else:
             cached = await self._load_redis_state(clean_id)
-            if cached is not None:
-                _check_job_owner(cached[1], requester_id, is_admin)
+            if cached is None:
+                raise NotFoundError("Job", clean_id)
+            _check_job_owner(cached[1], requester_id, is_admin)
         return self._sse().create_stream(request, "jobs", sources=sources, scope=clean_id)
 
 

@@ -148,3 +148,48 @@ async def test_job_worker_tier_propagation() -> None:
     await worker.execute_job(job, mock_exec, workload_type="download")
     assert len(observed_permits) == 1
     assert observed_permits[0].user_tier == UserTier.PREMIUM
+
+
+@pytest.mark.asyncio
+async def test_job_worker_commits_via_committing_and_fails_if_record_file_fails() -> None:
+    from unittest.mock import patch
+
+    worker, _, results = _create_worker()
+    seen_statuses: list[JobStatus] = []
+    job = JobRecord("job_wk_commit", "download_service", "127.0.0.1")
+
+    orig_update = JobRecord.update
+    orig_complete = JobRecord.complete
+
+    def spy_update(self, progress, message, status=None, metadata=None):
+        orig_update(self, progress, message, status=status, metadata=metadata)
+        if self is job:
+            seen_statuses.append(self.status)
+
+    def spy_complete(self, output_path):
+        orig_complete(self, output_path)
+        if self is job:
+            seen_statuses.append(self.status)
+
+    async def ok_exec(*args, **kwargs) -> str:
+        return "tmp/jobs/job_wk_commit/out.bin"
+
+    with patch.object(JobRecord, "update", spy_update), \
+         patch.object(JobRecord, "complete", spy_complete):
+        await worker.execute_job(job, ok_exec, workload_type="io")
+
+    assert JobStatus.COMMITTING in seen_statuses
+    assert seen_statuses.count(JobStatus.COMPLETE) == 1
+    assert seen_statuses.index(JobStatus.COMMITTING) < seen_statuses.index(JobStatus.COMPLETE)
+
+    # If record_file fails during commit, job must transition to FAILED instead of staying COMPLETE
+    job_fail = JobRecord("job_wk_commit_fail", "download_service", "127.0.0.1")
+
+    async def failing_record(j, out):
+        j.fail(AppError("Artifact persistence failed"))
+        raise AppError("Artifact persistence failed")
+
+    results.record_file = failing_record  # type: ignore[method-assign]
+    await worker.execute_job(job_fail, ok_exec, workload_type="io")
+    assert job_fail.status == JobStatus.FAILED
+    assert "Artifact persistence failed" in str(job_fail.error)

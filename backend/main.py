@@ -3,12 +3,14 @@ import asyncio
 
 import uvicorn
 from fastapi import FastAPI
+from sqlalchemy.exc import SQLAlchemyError
 
 from src.config import Settings, setup_logger, shutdown_logger, uvicorn_logging
 from src.helpers import (
     register_cors,
     register_middleware,
     register_error_handlers,
+    retry_async_on_failure,
     kill_pid,
 )
 from src.apps import (
@@ -31,19 +33,29 @@ logger = setup_logger(boss_name="main.txt")
 db_manager = DatabaseManager()
 
 
-async def _startup_apps() -> None:
-    db_manager.initialize(Settings.DATABASE_URL)
+@retry_async_on_failure(
+    max_attempts=10,
+    initial_wait=0.5,
+    max_wait=2.0,
+    retryable=(OSError, ConnectionError, TimeoutError, SQLAlchemyError),
+)
+async def _init_database() -> None:
     await db_manager.create_tables()
     await db_manager.migrate()
-    logger.info("Database initialized & schema migrated")
 
+
+async def _startup_apps() -> None:
     try:
-        docker_results = DockerManager().ensure_all()
+        docker_results = await asyncio.to_thread(DockerManager().ensure_all)
         for name, ok in docker_results.items():
             if not ok:
                 logger.warning(f"Docker container '{name}' failed to reach active state.")
     except Exception as e:
         logger.error(f"DockerManager execution failed: {e}")
+
+    db_manager.initialize(Settings.DATABASE_URL)
+    await _init_database()
+    logger.info("Database initialized & schema migrated")
 
     await get_redis_manager().start()
     logger.info("RedisManager initialized")
@@ -56,7 +68,9 @@ async def _startup_apps() -> None:
 
     job_mgr = get_job_manager()
     await job_mgr.start()
-    get_sse_service().register_jobs_guard(job_mgr)
+    sse_svc = get_sse_service()
+    sse_svc.register_jobs_guard(job_mgr)
+    sse_svc.bind_system_events(sys_mgr)
 
     try:
         if NginxManager.setup_and_reload():
@@ -157,6 +171,6 @@ if __name__ == "__main__":
         "main:app",
         host=Settings.API_HOST,
         port=Settings.API_PORT,
-        reload=False,
+        reload=Settings.APP_RELOAD,
         log_config=uvicorn.config.LOGGING_CONFIG,
     )

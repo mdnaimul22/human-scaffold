@@ -87,9 +87,14 @@ class ResourceGovernor:
     def _wake_waiters(self, workload_type: Optional[str] = None) -> None:
         to_notify: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
         with self._thread_lock:
-            for queue in self._waiters.values():
+            if workload_type is not None:
+                queue = self._waiters.get(workload_type.strip().lower())
                 if queue:
                     to_notify.extend(queue)
+            else:
+                for queue in self._waiters.values():
+                    if queue:
+                        to_notify.extend(queue)
         for loop, event in to_notify:
             try:
                 if not loop.is_closed():
@@ -202,9 +207,9 @@ class ResourceGovernor:
 
             if active_slots < slot_capacity:
                 ledger = self.lease_tracker.get_commitment_snapshot()
-                unmat_vram = self.lease_tracker.get_unmaterialized_vram_mb(
-                    Settings.SYSTEM_TELEMETRY_POLL_INTERVAL_SEC * 2.0
-                )
+                unmat_window = Settings.SYSTEM_TELEMETRY_POLL_INTERVAL_SEC * 2.0
+                unmat_vram = self.lease_tracker.get_unmaterialized_vram_mb(unmat_window)
+                unmat_ram = self.lease_tracker.get_unmaterialized_ram_mb(unmat_window)
                 decision, deny_reason = self.budget_calculator.calculate_permit(
                     profile=profile,
                     user_tier=user_tier,
@@ -217,6 +222,7 @@ class ResourceGovernor:
                     unmaterialized_vram_mb=unmat_vram,
                     slot_capacity=slot_capacity,
                     device_available=device_avail,
+                    unmaterialized_ram_mb=unmat_ram,
                 )
                 if decision is not None:
                     eff_ttl = ttl if (ttl is not None and ttl > 0.0) else profile.default_ttl

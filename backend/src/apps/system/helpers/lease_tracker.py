@@ -146,3 +146,12 @@ class LeaseTracker:
                     total_bytes += lease.vram_bytes_allocated
         return total_bytes // (1024 * 1024)
 
+    def get_unmaterialized_ram_mb(self, window_sec: float) -> int:
+        now = time.time()
+        total_bytes = 0
+        with self._lock:
+            for lease in self._leases.values():
+                if not lease.released and lease.memory_bytes_allocated > 0 and (now - lease.allocated_at) <= window_sec:
+                    total_bytes += lease.memory_bytes_allocated
+        return total_bytes // (1024 * 1024)
+

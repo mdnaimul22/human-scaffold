@@ -182,6 +182,105 @@ class RedisManager:
         except Exception as exc:
             raise ExternalServiceError("Redis", f"Redis llen failed for '{key}': {exc}") from exc
 
+    async def xadd(
+        self,
+        stream: str,
+        fields: dict[str, str],
+        maxlen: Optional[int] = 10000,
+    ) -> str:
+        client = self._pool.require_client()
+        qualified = self._pool.qualify(stream)
+        try:
+            kwargs: dict[str, object] = {}
+            if maxlen is not None and maxlen > 0:
+                kwargs["maxlen"] = maxlen
+                kwargs["approximate"] = True
+            msg_id = await client.xadd(qualified, fields, **kwargs)  # type: ignore[arg-type]
+            return str(msg_id)
+        except Exception as exc:
+            raise ExternalServiceError("Redis", f"Redis xadd failed for '{stream}': {exc}") from exc
+
+    async def xgroup_create(self, stream: str, group: str, mkstream: bool = True) -> bool:
+        client = self._pool.require_client()
+        qualified = self._pool.qualify(stream)
+        try:
+            await client.xgroup_create(qualified, group, id="0", mkstream=mkstream)
+            return True
+        except Exception as exc:
+            if "BUSYGROUP" in str(exc):
+                return False
+            raise ExternalServiceError("Redis", f"Redis xgroup_create failed for '{stream}': {exc}") from exc
+
+    async def xreadgroup(
+        self,
+        group: str,
+        consumer: str,
+        streams: dict[str, str],
+        count: int = 1,
+        block_ms: Optional[int] = 500,
+    ) -> list[tuple[str, list[tuple[str, dict[str, str]]]]]:
+        if not streams:
+            return []
+        client = self._pool.require_client()
+        qual_to_raw = {self._pool.qualify(k): k for k in streams}
+        qualified_streams = {self._pool.qualify(k): v for k, v in streams.items()}
+        try:
+            raw_res = await client.xreadgroup(
+                group,
+                consumer,
+                qualified_streams,
+                count=count,
+                block=block_ms,
+            )
+            results: list[tuple[str, list[tuple[str, dict[str, str]]]]] = []
+            for q_stream, entries in raw_res or ():
+                unqualified = qual_to_raw.get(str(q_stream), str(q_stream))
+                parsed_entries = [(str(eid), {str(fk): str(fv) for fk, fv in fdict.items()}) for eid, fdict in entries]
+                results.append((unqualified, parsed_entries))
+            return results
+        except Exception as exc:
+            raise ExternalServiceError("Redis", f"Redis xreadgroup failed: {exc}") from exc
+
+    async def xack(self, stream: str, group: str, *entry_ids: str) -> int:
+        if not entry_ids:
+            return 0
+        client = self._pool.require_client()
+        try:
+            return int(await client.xack(self._pool.qualify(stream), group, *entry_ids))
+        except Exception as exc:
+            raise ExternalServiceError("Redis", f"Redis xack failed for '{stream}': {exc}") from exc
+
+    async def xautoclaim(
+        self,
+        stream: str,
+        group: str,
+        consumer: str,
+        min_idle_time_ms: int,
+        start_id: str = "0-0",
+        count: int = 10,
+    ) -> list[tuple[str, dict[str, str]]]:
+        client = self._pool.require_client()
+        try:
+            res = await client.xautoclaim(
+                self._pool.qualify(stream),
+                group,
+                consumer,
+                min_idle_time=min_idle_time_ms,
+                start_id=start_id,
+                count=count,
+            )
+            entries = res[1] if isinstance(res, (list, tuple)) and len(res) >= 2 else ()
+            return [(str(eid), {str(fk): str(fv) for fk, fv in fdict.items()}) for eid, fdict in entries]
+        except Exception as exc:
+            raise ExternalServiceError("Redis", f"Redis xautoclaim failed for '{stream}': {exc}") from exc
+
+    async def xlen(self, stream: str) -> int:
+        client = self._pool.require_client()
+        try:
+            return int(await client.xlen(self._pool.qualify(stream)))
+        except Exception as exc:
+            raise ExternalServiceError("Redis", f"Redis xlen failed for '{stream}': {exc}") from exc
+
     async def eval_int_list(
         self,
         script: str,
@@ -196,6 +295,17 @@ class RedisManager:
     async def release_dedup(self, key: str, expected_value: str) -> bool:
         return await self._scripts.release_dedup(key, expected_value)
 
+    async def acquire_concurrency_quota(
+        self,
+        keys: tuple[str, ...],
+        limits: tuple[int, ...],
+        ttl: int = 1860,
+    ) -> tuple[bool, int]:
+        return await self._scripts.acquire_concurrency_quota(keys, limits, ttl=ttl)
+
+    async def release_concurrency_quota(self, keys: tuple[str, ...]) -> None:
+        await self._scripts.release_concurrency_quota(keys)
+
     async def publish(self, channel: str, message: str) -> int:
         return await self._pubsub.publish(channel, message)
 
@@ -204,6 +314,12 @@ class RedisManager:
 
     def psubscribe(self, pattern: str) -> AsyncGenerator[tuple[str, str], None]:
         return self._pubsub.psubscribe(pattern)
+
+    async def spublish(self, channel: str, message: str) -> int:
+        return await self._pubsub.spublish(channel, message)
+
+    def ssubscribe(self, channel: str) -> AsyncGenerator[str, None]:
+        return self._pubsub.ssubscribe(channel)
 
 
 def get_redis_manager() -> RedisManager:

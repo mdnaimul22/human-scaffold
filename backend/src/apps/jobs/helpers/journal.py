@@ -1,5 +1,7 @@
 from __future__ import annotations
 import asyncio
+from collections import deque
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Optional, Protocol, Union
@@ -70,6 +72,9 @@ class JobJournalStore:
         self._dirty = False
         self._cache: dict[str, dict] = {}
         self._loaded = False
+        self._lock = threading.Lock()
+        self._flush_scheduled = False
+        self._flush_in_progress = False
 
     def load_records(self) -> dict[str, dict]:
         if not exists(self.journal_path):
@@ -78,33 +83,58 @@ class JobJournalStore:
             raw = read_json(self.journal_path)
             match raw:
                 case dict() as d:
-                    self._cache = dict(d)
-                    self._loaded = True
-                    return dict(d)
+                    with self._lock:
+                        self._cache = dict(d)
+                        self._loaded = True
+                        return dict(d)
                 case _:
                     return {}
         except Exception as e:
             logger.warning(f"Failed to read job journal '{self.journal_path}': {e}")
         return {}
 
-    def save_record_sync(self, record_dict: dict) -> None:
+    def stage_record(self, record_dict: dict) -> None:
         jid = str(record_dict.get("job_id", ""))
         if not jid:
             return
-        self._cache[jid] = record_dict
-        self._dirty = True
+        with self._lock:
+            self._cache[jid] = record_dict
+            self._dirty = True
+
+    def save_record_sync(self, record_dict: dict) -> None:
+        self.stage_record(record_dict)
         self.flush()
 
     def remove_record(self, job_id: str) -> None:
-        if job_id in self._cache:
-            self._cache.pop(job_id, None)
-            self._dirty = True
+        with self._lock:
+            existed = job_id in self._cache
+            if existed:
+                self._cache.pop(job_id, None)
+                self._dirty = True
+        if existed:
             self.flush()
 
-    def flush(self) -> None:
-        if not self._dirty:
+    def schedule_async_flush(self, loop: asyncio.AbstractEventLoop) -> None:
+        if self._flush_scheduled or not loop.is_running():
             return
+        self._flush_scheduled = True
+        loop.create_task(self._coalesced_flush())
+
+    async def _coalesced_flush(self) -> None:
+        self._flush_scheduled = False
+        if self._flush_in_progress:
+            return
+        self._flush_in_progress = True
         try:
+            while self._dirty:
+                await asyncio.to_thread(self.flush)
+        finally:
+            self._flush_in_progress = False
+
+    def flush(self) -> None:
+        with self._lock:
+            if not self._dirty:
+                return
             if len(self._cache) > 500:
                 sorted_keys = sorted(
                     self._cache.keys(),
@@ -113,9 +143,13 @@ class JobJournalStore:
                 for k in sorted_keys[: len(self._cache) - 500]:
                     if self._cache[k].get("status") in ("complete", "failed", "tombstone", "purged"):
                         self._cache.pop(k, None)
-            write_json(self.journal_path, self._cache)
+            snapshot = dict(self._cache)
             self._dirty = False
+        try:
+            write_json(self.journal_path, snapshot)
         except Exception as e:
+            with self._lock:
+                self._dirty = True
             logger.error(f"Failed to flush job journal: {e}")
 
 class JobRecord:
@@ -143,6 +177,9 @@ class JobRecord:
         "metadata",
         "tombstone_until",
         "generation_id",
+        "_dispatch_queue",
+        "_dispatch_task",
+        "_last_persisted_status",
     )
 
     def __init__(
@@ -174,6 +211,9 @@ class JobRecord:
         self.cancel_event = asyncio.Event()
         self._update_count = 0
         self._cancelled = False
+        self._dispatch_queue: deque[tuple[str, str, str, int, str, str]] = deque()
+        self._dispatch_task: Optional[asyncio.Task[None]] = None
+        self._last_persisted_status: Optional[JobStatus] = None
         try:
             self._loop: Optional[asyncio.AbstractEventLoop] = asyncio.get_running_loop()
         except RuntimeError:
@@ -307,19 +347,15 @@ class JobRecord:
             JobStatus.PURGED,
         )
 
-    async def _emit_sse_update(self) -> None:
+    async def _emit_sse_update(
+        self,
+        source: str,
+        event_type: str,
+        progress: int,
+        status_val: str,
+        message: str,
+    ) -> None:
         sse = get_sse_manager()
-        is_lifecycle = self.status in (
-            JobStatus.QUEUED,
-            JobStatus.LEASING,
-            JobStatus.COMMITTING,
-            JobStatus.COMPLETE,
-            JobStatus.CANCELED,
-            JobStatus.FAILED,
-            JobStatus.TIMEOUT,
-        )
-        source = "lifecycle" if is_lifecycle else "progress"
-        event_type = self.status.value if is_lifecycle else "updated"
         try:
             await sse.publish(
                 "jobs",
@@ -327,10 +363,21 @@ class JobRecord:
                 event_type,
                 entity_id=self.job_id,
                 scope=self.job_id,
-                meta={"progress": self.progress, "status": self.status.value, "message": self.message[:200]},
+                meta={"progress": progress, "status": status_val, "message": message[:200]},
             )
         except Exception as exc:
             logger.debug(f"Job SSE emit skipped for {self.job_id}: {exc}")
+
+    async def _drain_dispatch(self) -> None:
+        redis = get_redis_manager()
+        while self._dispatch_queue:
+            payload, source, event_type, progress, status_val, message = self._dispatch_queue.popleft()
+            if redis.connected:
+                try:
+                    await redis.set_val(f"job:state:{self.job_id}", payload, ex=3600)
+                except Exception as exc:
+                    logger.debug(f"Redis job state update skipped for {self.job_id}: {exc}")
+                await self._emit_sse_update(source, event_type, progress, status_val, message)
 
     def _signal(self) -> None:
         current_loop = None
@@ -346,19 +393,47 @@ class JobRecord:
         else:
             self._event.set()
 
+        loop = current_loop or self._loop
         redis = get_redis_manager()
-        if redis.connected:
-            loop = current_loop or self._loop
-            if loop and loop.is_running():
-                payload = self.to_progress().model_dump_json()
-                loop.create_task(redis.set_val(f"job:state:{self.job_id}", payload, ex=3600))
-                loop.create_task(self._emit_sse_update())
+        if redis.connected and loop and loop.is_running():
+            payload = self.to_progress().model_dump_json()
+            is_lifecycle = self.status in (
+                JobStatus.QUEUED,
+                JobStatus.LEASING,
+                JobStatus.COMMITTING,
+                JobStatus.COMPLETE,
+                JobStatus.CANCELED,
+                JobStatus.FAILED,
+                JobStatus.TIMEOUT,
+            )
+            source = "lifecycle" if is_lifecycle else "progress"
+            event_type = self.status.value if is_lifecycle else "updated"
+            item = (payload, source, event_type, self.progress, self.status.value, self.message)
+            if current_loop is loop:
+                self._dispatch_queue.append(item)
+                if self._dispatch_task is None or self._dispatch_task.done():
+                    self._dispatch_task = loop.create_task(self._drain_dispatch())
+            else:
+                def _enqueue_and_start() -> None:
+                    self._dispatch_queue.append(item)
+                    if self._dispatch_task is None or self._dispatch_task.done():
+                        self._dispatch_task = loop.create_task(self._drain_dispatch())
+                loop.call_soon_threadsafe(_enqueue_and_start)
 
         if JobRecord._journal_store is not None:
             try:
-                JobRecord._journal_store.save_record_sync(self.to_dict())
+                store = JobRecord._journal_store
+                store.stage_record(self.to_dict())
+                status_changed = self._last_persisted_status != self.status
+                if status_changed:
+                    self._last_persisted_status = self.status
+                    if loop and loop.is_running():
+                        if current_loop is loop:
+                            store.schedule_async_flush(loop)
+                        else:
+                            loop.call_soon_threadsafe(store.schedule_async_flush, loop)
             except Exception as j_err:
-                logger.debug(f"Journal sync failed: {j_err}")
+                logger.debug(f"Journal stage failed: {j_err}")
 
     def to_dict(self) -> dict[str, str | int | float | dict | None]:
         safe_meta: dict = {}
@@ -437,7 +512,19 @@ class JobRecord:
     def to_progress(self) -> JobProgress:
         tpl = Settings.JOB_ARTIFACT_URL_TEMPLATE
         artifact_url = tpl.format(job_id=self.job_id) if (self.status == JobStatus.COMPLETE and tpl) else None
-        safe_meta = sanitize_client_path(self.metadata) if self.metadata else None
+        raw_meta: Optional[dict] = None
+        if self.metadata:
+            filtered: dict = {}
+            for k, v in self.metadata.items():
+                if k == "resource_permit":
+                    continue
+                match v:
+                    case str() | int() | float() | bool() | list() | dict() | None:
+                        filtered[k] = v
+                    case _:
+                        filtered[k] = str(v)
+            raw_meta = filtered or None
+        safe_meta = sanitize_client_path(raw_meta) if raw_meta else None
         if safe_meta and "logs" in safe_meta:
             match safe_meta["logs"]:
                 case list() as log_items if len(log_items) > 30:
@@ -449,6 +536,7 @@ class JobRecord:
             status=self.status,
             progress=self.progress,
             message=sanitize_client_path(self.message),
+            user_id=self.user_id,
             artifact_url=artifact_url,
             error=sanitize_client_path(self.error),
             metadata=safe_meta,

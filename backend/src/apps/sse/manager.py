@@ -11,7 +11,7 @@ from pydantic import ValidationError as PydanticValidationError
 from sse_starlette import EventSourceResponse, JSONServerSentEvent
 from starlette.requests import Request
 from src.config import Settings, exists, read_json, setup_logger
-from src.helpers import ValidationError, get_now_iso
+from src.helpers import NotFoundError, ValidationError, get_now_iso
 from src.apps.sse.helpers import SseChannelBroker, SseRedisClient, SseSubscriber
 from src.apps.sse.schema import SseChannelSpec, SseChannelsConfig, SseEnvelope, SseSourceSpec, SseStats
 
@@ -30,12 +30,16 @@ class SseManager:
         max_connections: Optional[int] = None,
         queue_maxsize: Optional[int] = None,
         redis_prefix: Optional[str] = None,
+        scoped_pubsub: Optional[bool] = None,
+        sharded_pubsub: Optional[bool] = None,
     ) -> None:
         self._broker = SseChannelBroker(
             redis_client=redis_client,
             max_connections=max_connections,
             queue_maxsize=queue_maxsize,
             redis_prefix=redis_prefix,
+            scoped_pubsub=scoped_pubsub,
+            sharded_pubsub=sharded_pubsub,
         )
         self._sources: dict[str, dict[str, SseSourceSpec]] = {}
         self._public_channels: set[str] = set()
@@ -192,6 +196,8 @@ class SseManager:
         scope: str = "",
     ) -> EventSourceResponse:
         ch = self._validate_channel(channel)
+        if ch not in self._sources and ch not in self._public_channels:
+            raise NotFoundError("SSE channel", ch)
         filter_sources = self._resolve_filter_sources(ch, sources)
         self._broker.check_capacity()
         shutdown_ev = anyio.Event()

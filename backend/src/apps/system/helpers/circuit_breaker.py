@@ -17,18 +17,46 @@ class HardwareCircuitBreaker:
         cooldown_seconds: Optional[float] = None, cooldown_window_seconds: Optional[float] = None,
         half_open_timeout: Optional[float] = None,
     ) -> None:
-        eff_threshold = failure_threshold if failure_threshold is not None else Settings.SYSTEM_BREAKER_FAILURE_THRESHOLD
-        effective_cooldown = cooldown_period if cooldown_period is not None else Settings.SYSTEM_BREAKER_COOLDOWN_SEC
+        explicit_cooldown = cooldown_period
         if cooldown_seconds is not None:
-            effective_cooldown = cooldown_seconds
+            explicit_cooldown = cooldown_seconds
         elif cooldown_window_seconds is not None:
-            effective_cooldown = cooldown_window_seconds
-        eff_half_open = half_open_timeout if half_open_timeout is not None else Settings.SYSTEM_BREAKER_HALF_OPEN_TIMEOUT_SEC
-        self.failure_threshold = eff_threshold
-        self.cooldown_period = effective_cooldown
-        self.half_open_timeout = eff_half_open
+            explicit_cooldown = cooldown_window_seconds
+        self._explicit_threshold = failure_threshold
+        self._explicit_cooldown = explicit_cooldown
+        self._explicit_half_open = half_open_timeout
         self._states: dict[str, DeviceCircuitState] = {}
         self._lock = threading.Lock()
+
+    @property
+    def failure_threshold(self) -> int:
+        if self._explicit_threshold is not None:
+            return self._explicit_threshold
+        return Settings.SYSTEM_BREAKER_FAILURE_THRESHOLD
+
+    @failure_threshold.setter
+    def failure_threshold(self, value: int) -> None:
+        self._explicit_threshold = value
+
+    @property
+    def cooldown_period(self) -> float:
+        if self._explicit_cooldown is not None:
+            return self._explicit_cooldown
+        return Settings.SYSTEM_BREAKER_COOLDOWN_SEC
+
+    @cooldown_period.setter
+    def cooldown_period(self, value: float) -> None:
+        self._explicit_cooldown = value
+
+    @property
+    def half_open_timeout(self) -> float:
+        if self._explicit_half_open is not None:
+            return self._explicit_half_open
+        return Settings.SYSTEM_BREAKER_HALF_OPEN_TIMEOUT_SEC
+
+    @half_open_timeout.setter
+    def half_open_timeout(self, value: float) -> None:
+        self._explicit_half_open = value
 
     @property
     def cooldown_seconds(self) -> float:

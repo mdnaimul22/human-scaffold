@@ -182,3 +182,93 @@ async def test_redis_pubsub_publish_and_subscribe_cleanup() -> None:
         mock_pubsub.subscribe.assert_awaited_with("app:sse:jobs")
         mock_pubsub.unsubscribe.assert_awaited_with("app:sse:jobs")
         mock_pubsub.aclose.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_redis_concurrency_quota_acquire_and_release() -> None:
+    mgr = RedisManager(key_prefix="gov")
+    compiled_script = AsyncMock(side_effect=[[1, 0], [0, 1], 1])
+    mock_client = MagicMock()
+    mock_client.register_script = MagicMock(return_value=compiled_script)
+
+    with patch.object(mgr._pool, "require_client", return_value=mock_client):
+        allowed, idx = await mgr.acquire_concurrency_quota(
+            ("job:quota:ip:1.2.3.4", "job:quota:user:u1"),
+            (5, 15),
+            ttl=600,
+        )
+        assert allowed is True
+        assert idx == 0
+
+        allowed2, idx2 = await mgr.acquire_concurrency_quota(
+            ("job:quota:ip:1.2.3.4", "job:quota:user:u1"),
+            (5, 15),
+            ttl=600,
+        )
+        assert allowed2 is False
+        assert idx2 == 1
+
+        await mgr.release_concurrency_quota(("job:quota:ip:1.2.3.4", "job:quota:user:u1"))
+
+
+@pytest.mark.asyncio
+async def test_redis_sharded_spublish_and_ssubscribe_cleanup() -> None:
+    mgr = RedisManager(key_prefix="app")
+    mock_pubsub = AsyncMock()
+    mock_pubsub.ssubscribe = AsyncMock()
+    mock_pubsub.sunsubscribe = AsyncMock()
+    mock_pubsub.aclose = AsyncMock()
+    mock_pubsub.get_message = AsyncMock(
+        side_effect=[{"type": "smessage", "data": "shard-event"}]
+    )
+
+    mock_client = MagicMock()
+    mock_client.spublish = AsyncMock(return_value=1)
+    mock_client.pubsub = MagicMock(return_value=mock_pubsub)
+
+    with patch.object(mgr._pool, "require_client", return_value=mock_client):
+        count = await mgr.spublish("sse:jobs:scope:j1", "shard-event")
+        assert count == 1
+        mock_client.spublish.assert_awaited_with("app:sse:jobs:scope:j1", "shard-event")
+
+        received: list[str] = []
+        gen = mgr.ssubscribe("sse:jobs:scope:j1")
+        received.append(await anext(gen))
+        await gen.aclose()
+
+        assert received == ["shard-event"]
+        mock_pubsub.ssubscribe.assert_awaited_with("app:sse:jobs:scope:j1")
+        mock_pubsub.sunsubscribe.assert_awaited_with("app:sse:jobs:scope:j1")
+        mock_pubsub.aclose.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_redis_stream_xadd_xgroup_xreadgroup_xack_and_xlen() -> None:
+    mgr = RedisManager(key_prefix="app")
+    mock_client = AsyncMock()
+    mock_client.xadd = AsyncMock(return_value="100-0")
+    mock_client.xgroup_create = AsyncMock(side_effect=[None, RuntimeError("BUSYGROUP Consumer Group name already exists")])
+    mock_client.xreadgroup = AsyncMock(
+        return_value=[("app:jobs:stream:io:premium", [("100-0", {"job_id": "j1"})])]
+    )
+    mock_client.xack = AsyncMock(return_value=1)
+    mock_client.xlen = AsyncMock(return_value=1)
+
+    with patch.object(mgr._pool, "require_client", return_value=mock_client):
+        msg_id = await mgr.xadd("jobs:stream:io:premium", {"job_id": "j1"})
+        assert msg_id == "100-0"
+        mock_client.xadd.assert_awaited_with(
+            "app:jobs:stream:io:premium",
+            {"job_id": "j1"},
+            maxlen=10000,
+            approximate=True,
+        )
+
+        assert await mgr.xgroup_create("jobs:stream:io:premium", "workers") is True
+        assert await mgr.xgroup_create("jobs:stream:io:premium", "workers") is False
+
+        entries = await mgr.xreadgroup("workers", "c1", {"jobs:stream:io:premium": ">"}, count=1, block_ms=None)
+        assert entries == [("jobs:stream:io:premium", [("100-0", {"job_id": "j1"})])]
+
+        assert await mgr.xack("jobs:stream:io:premium", "workers", "100-0") == 1
+        assert await mgr.xlen("jobs:stream:io:premium") == 1

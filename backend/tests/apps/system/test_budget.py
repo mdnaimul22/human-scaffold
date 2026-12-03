@@ -207,3 +207,33 @@ def test_budget_rejects_when_cpu_or_ram_ledger_full() -> None:
         slot_capacity=2,
     )
     assert dec_ram_full is None and "ram_budget_exhausted" in (reason_ram or "")
+
+
+def test_budget_avoids_ram_double_counting_when_materialized() -> None:
+    calc = ResourceBudgetCalculator()
+    # 8192 MB total, 4096 MB already consumed externally (e.g. active job materialized 2048 MB)
+    # usable_ram_mb = 8192 - 3996 - 1024 = 3172 MB
+    snap = _make_hw(cores=8, total_ram_mb=8192, avail_ram_mb=4096, process_rss_mb=100, with_gpu=False)
+    budget = calc.compute_usable_budget(snap, GpuHealthState.UNAVAILABLE)
+    cpu_profile = WorkloadProfile(
+        name="compute", token_type=TokenType.CPU.value, base_slots=4, min_threads=1, min_ram_mb=256, max_ram_mb=2048
+    )
+
+    # Ledger has 2048 MB committed from an older already-materialized job -> unmaterialized_ram_mb=0
+    # Without double-counting fix, 3172 - 2048 = 1124 MB (would shrink Premium 2048 MB unnecessarily).
+    # With unmaterialized_ram_mb=0, physical free = 3172 MB and logical free = 7168 - 2048 = 5120 MB -> full 2048 MB granted.
+    dec, deny = calc.calculate_permit(
+        profile=cpu_profile,
+        user_tier=UserTier.PREMIUM,
+        load_level=LoadLevel.NORMAL,
+        snapshot=snap,
+        gpu_health=GpuHealthState.UNAVAILABLE,
+        gpu_health_reason="none",
+        budget=budget,
+        ledger=LedgerCommitmentSnapshot(committed_ram_mb=2048),
+        unmaterialized_vram_mb=0,
+        slot_capacity=4,
+        unmaterialized_ram_mb=0,
+    )
+    assert deny is None and dec is not None
+    assert dec.allocated_memory_mb == 2048

@@ -1,4 +1,5 @@
 from __future__ import annotations
+import asyncio
 import json
 from typing import AsyncGenerator, Awaitable, Callable, Optional
 from sse_starlette import EventSourceResponse
@@ -18,6 +19,7 @@ from .helpers import (
     JobSubmission,
     JobWorker,
     LiveMonitor,
+    StreamWorkerConsumer,
     kill_stale_tree_async,
     plan_recovery,
     sanitize_client_error,
@@ -56,12 +58,14 @@ class JobManager:
         journal_path: str = "data/jobs_journal.json",
     ) -> None:
         self._jobs: dict[str, JobRecord] = {}
+        self._handlers: dict[str, Callable[..., Awaitable[str]]] = {}
         sm = system_manager or get_system_manager()
         self.control = JobControl(sm)
         self.runner = JobRunner()
         self.results = JobResults(self._jobs)
         self.worker = JobWorker(self.control, self.runner, self.results)
-        self.submission = JobSubmission(self._jobs, self.control, self.worker)
+        self.submission = JobSubmission(self._jobs, self.control, self.worker, handlers=self._handlers)
+        self.stream_worker = StreamWorkerConsumer(self._jobs, self.control, self.worker, self._handlers)
         self.monitor = LiveMonitor(self._jobs, self.control)
         self.monitor.set_cancel_handler(self._handle_cancel_signal)
         self.journal = JobJournalStore(journal_path)
@@ -69,6 +73,8 @@ class JobManager:
 
     def _register_sse_sources(self) -> None:
         sse = get_sse_manager()
+        if sse.list_sources("jobs").get("jobs"):
+            return
         for spec in _JOBS_SSE_SOURCES:
             sse.register_source("jobs", spec)
 
@@ -148,7 +154,27 @@ class JobManager:
                 job.fail("ServerShutdown: Job interrupted by server shutdown.")
         self.journal.flush()
         await self.monitor.shutdown()
+        self.control.pools.shutdown()
         logger.info("JobManager shutdown")
+
+    def register_handler(
+        self,
+        service_type: str,
+        handler: Callable[..., Awaitable[str]],
+    ) -> None:
+        clean = service_type.strip()
+        if not clean:
+            raise ValidationError("service_type cannot be empty")
+        self._handlers[clean] = handler
+
+    def get_handler(self, service_type: str) -> Optional[Callable[..., Awaitable[str]]]:
+        return self._handlers.get(service_type.strip())
+
+    async def process_stream_once(self, *, block_ms: Optional[int] = None, wait: bool = True) -> int:
+        return await self.stream_worker.process_once(block_ms=block_ms, wait=wait)
+
+    async def run_stream_worker(self, stop_event: Optional[asyncio.Event] = None) -> None:
+        await self.stream_worker.run_forever(stop_event=stop_event)
 
     def find_duplicate(self, content_hash: str) -> Optional[JobRecord]:
         return self.submission.find_duplicate(content_hash)
@@ -158,7 +184,7 @@ class JobManager:
         job_id: str,
         service_type: str,
         client_ip: str,
-        executor: Callable[..., Awaitable[str]],
+        executor: Optional[Callable[..., Awaitable[str]]] = None,
         *args,
         workload_type: Optional[str] = None,
         user_id: Optional[str] = None,
@@ -190,6 +216,9 @@ class JobManager:
 
     def active_count(self) -> int:
         return self.results.active_count()
+
+    def get_pool_stats(self) -> dict[str, dict[str, int | bool | str]]:
+        return self.control.pools.snapshot()
 
     async def _read_redis_job_state(
         self, job_id: str
@@ -231,7 +260,7 @@ class JobManager:
         if current_status is None:
             raise NotFoundError("Job", clean_id)
 
-        if requester_id is not None and owner_user_id is not None and owner_user_id != requester_id:
+        if requester_id is not None and (owner_user_id is None or owner_user_id != requester_id):
             raise PermissionDeniedError("Not authorized to cancel this job")
 
         if current_status in _TERMINAL_STATUSES:

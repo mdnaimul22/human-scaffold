@@ -17,7 +17,7 @@ from .dotenv import (
 from .apps import discover_app_settings
 from .domain import discover_domain_settings
 from .settings import AppSettings, BaseAppSettings, Settings, build_settings_class
-from .reloader import EnvChanges, EnvHotReloader, EnvWatchEntry, get_env_reloader, reload_env_namespace
+from .reloader import EnvChanges, EnvHotReloader, EnvWatchEntry, format_env_changes, get_env_reloader, reload_env_namespace
 from .logger import (
     job_context,
     get_telemetry,
@@ -85,6 +85,7 @@ __all__ = [
     "EnvChanges",
     "EnvHotReloader",
     "EnvWatchEntry",
+    "format_env_changes",
     "get_env_reloader",
     "reload_env_namespace",
     # logger.py

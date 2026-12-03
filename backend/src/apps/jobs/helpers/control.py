@@ -9,6 +9,7 @@ from src.config import Settings, setup_logger, exists, get_abs_path
 from src.helpers import AppError, ExternalServiceError, RateLimitError
 from src.apps.redis import get_redis_manager
 from src.apps.system import ResourceLease, ResourcePermit, SystemManager, UserTier
+from .pools import WorkerPoolRegistry, WorkerPoolState
 
 logger = setup_logger(Settings.LOG_DIR / "jobs.log", name="apps.jobs.control")
 
@@ -62,6 +63,14 @@ class JobControl:
         self._active_tokens: dict[str, float] = {}
         self._active_tasks: dict[str, asyncio.Task[None]] = {}
         self._active_pids: dict[str, list[tuple[int, list[str]]]] = {}
+        self._redis_quota_keys: dict[str, tuple[str, ...]] = {}
+        self.pools = WorkerPoolRegistry(system_manager=system_manager)
+
+    def resolve_pool(self, workload_type: Optional[str]) -> str:
+        return self.pools.resolve_pool(workload_type)
+
+    def pool_slot(self, workload_type: Optional[str]):
+        return self.pools.acquire_slot(workload_type)
 
     def register_task(self, job_id: str, task: asyncio.Task[None]) -> None:
         self._active_tasks[job_id] = task
@@ -202,30 +211,36 @@ class JobControl:
             logger.debug(f"Governor reap error: {e}")
         return reaped
 
+    def _resolve_tier_limit(self, tier: Optional[str]) -> int:
+        ip_limit = Settings.MAX_ACTIVE_JOBS_PER_IP
+        base_user_limit = Settings.MAX_USER_CONCURRENT_JOBS
+        clean_tier = (tier or "").lower().strip()
+        if clean_tier == "registered":
+            return max(10, base_user_limit)
+        if clean_tier == "premium":
+            return max(25, base_user_limit * 2)
+        return max(10, ip_limit)
+
     def check_capacity(
         self,
         client_ip: str,
         user_id: Optional[str] = None,
         tier: Optional[str] = None,
+        workload_type: Optional[str] = None,
     ) -> None:
         ip_limit = Settings.MAX_ACTIVE_JOBS_PER_IP
         if self.ip_active[client_ip] >= ip_limit:
             raise RateLimitError(f"Too many active jobs for IP ({ip_limit} max)")
-        base_user_limit = Settings.MAX_USER_CONCURRENT_JOBS
-        clean_tier = (tier or "").lower().strip()
-        if clean_tier == "registered":
-            limit = max(10, base_user_limit)
-        elif clean_tier == "premium":
-            limit = max(25, base_user_limit * 2)
-        else:
-            limit = max(10, ip_limit)
+        limit = self._resolve_tier_limit(tier)
         if user_id:
             if self.user_active[user_id] >= limit:
                 raise RateLimitError(f"Too many active jobs ({limit} max for {tier or 'registered'})")
         else:
             if self.ip_active[client_ip] >= limit:
                 raise RateLimitError(f"Too many active jobs ({limit} max for guest)")
-        if not self.global_sem._value:
+        if workload_type is not None:
+            self.pools.check_pool_capacity(workload_type)
+        elif not self.global_sem._value:
             raise RateLimitError(f"Queue full ({Settings.MAX_QUEUE_DEPTH} max). Try later.")
         temp_path = Settings.JOB_ARTIFACTS_DIR if exists(Settings.JOB_ARTIFACTS_DIR) else Settings.RAW_TEMP_DIR
         if exists(temp_path):
@@ -233,6 +248,44 @@ class JobControl:
             free_gb = shutil.disk_usage(temp_abs).free / (1024 ** 3)
             if free_gb < 2.0:
                 raise AppError(f"Low disk space: {free_gb:.1f} GB free", status_code=503)
+
+    async def acquire_distributed_quota(
+        self,
+        job_id: str,
+        client_ip: str,
+        user_id: Optional[str] = None,
+        tier: Optional[str] = None,
+    ) -> None:
+        redis = get_redis_manager()
+        if not redis.connected or not hasattr(redis, "acquire_concurrency_quota"):
+            return
+        ip_limit = Settings.MAX_ACTIVE_JOBS_PER_IP
+        keys_list = [f"job:quota:ip:{client_ip}"]
+        limits_list = [ip_limit]
+        if user_id:
+            user_limit = self._resolve_tier_limit(tier)
+            keys_list.append(f"job:quota:user:{user_id}")
+            limits_list.append(user_limit)
+        keys = tuple(keys_list)
+        limits = tuple(limits_list)
+        ttl = max(300, int(Settings.JOB_MAX_RUNTIME) + 60)
+        allowed, rejected_idx = await redis.acquire_concurrency_quota(keys, limits, ttl=ttl)
+        if not allowed:
+            if rejected_idx == 1:
+                raise RateLimitError(f"Too many active jobs for IP ({ip_limit} max)")
+            raise RateLimitError(f"Too many active jobs ({limits[-1]} max for {tier or 'registered'})")
+        self._redis_quota_keys[job_id] = keys
+
+    async def release_distributed_quota(self, job_id: str) -> None:
+        keys = self._redis_quota_keys.pop(job_id, None)
+        if not keys:
+            return
+        redis = get_redis_manager()
+        if redis.connected and hasattr(redis, "release_concurrency_quota"):
+            try:
+                await redis.release_concurrency_quota(keys)
+            except Exception as exc:
+                logger.warning(f"Failed to release Redis quota for {job_id}: {exc}")
 
     def record_active_job(
         self,
@@ -279,4 +332,5 @@ class JobControl:
                     else:
                         await redis.delete(f"job:dedup:{content_hash}")
         if job_id:
+            await self.release_distributed_quota(job_id)
             await self.release_resource_token(job_id)

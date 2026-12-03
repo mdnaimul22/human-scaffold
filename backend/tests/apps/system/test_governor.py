@@ -161,3 +161,23 @@ def test_governor_sync_permit_both_inside_and_outside_loop() -> None:
             gov.release_permit(inner_lease)
 
     assert asyncio.run(inner()) == "j_sync_2"
+
+
+@pytest.mark.asyncio
+async def test_governor_wake_waiters_is_workload_selective() -> None:
+    snap = _snap(cpu_pct=10.0)
+    gov = ResourceGovernor(telemetry_source=lambda: snap, allocator=ResourceAllocator(max_compute_slots=1))
+    loop = asyncio.get_running_loop()
+    io_event = asyncio.Event()
+    compute_event = asyncio.Event()
+    gov._waiters["io"].append((loop, io_event))
+    gov._waiters["compute"].append((loop, compute_event))
+
+    gov._wake_waiters("io")
+    await asyncio.sleep(0)
+    assert io_event.is_set() is True
+    assert compute_event.is_set() is False
+
+    gov._wake_waiters(None)
+    await asyncio.sleep(0)
+    assert compute_event.is_set() is True

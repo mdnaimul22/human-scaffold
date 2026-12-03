@@ -340,3 +340,122 @@ async def test_jobs_channel_ownership_guard_enforces_user_and_admin_access() -> 
         JobManager.reset_instance()
         SystemManager.reset_instance()
 
+
+@pytest.mark.asyncio
+async def test_sse_router_rejects_unknown_channel_and_unguarded_cross_scope_access() -> None:
+    bus = _InMemoryBus()
+    mgr = SseManager(redis_client=bus)
+    await mgr.start()
+    ChannelEventStream(
+        "orders",
+        (SseSourceSpec(name="created", description="New order created", event_types=["placed"]),),
+        sse=mgr,
+    )
+    app = _build_test_app(mgr)
+    alice_token = create_token("usr_alice", tier="registered")
+    transport = httpx.ASGITransport(app=app)
+
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # Unregistered channel must fail with 404 instead of creating ghost Redis listeners
+            missing_ch = await client.get(
+                f"/api/v1/events/nonexistent_channel/stream?token={alice_token}"
+            )
+            assert missing_ch.status_code == 404
+
+            # Private channel without a custom guard must deny cross-user scope hijacking
+            cross_scope = await client.get(
+                f"/api/v1/events/orders/stream?scope=other_tenant&token={alice_token}"
+            )
+            assert cross_scope.status_code == 403
+    finally:
+        await mgr.stop()
+
+
+@pytest.mark.asyncio
+async def test_default_channels_json_ssot_declares_domain_free_scaffold_channels() -> None:
+    bus = _InMemoryBus()
+    mgr = SseManager(redis_client=bus)
+    loaded = mgr.load_channels_file()
+    channel_names = [c.channel for c in loaded]
+    assert channel_names == ["jobs", "system"]
+    assert all(c.public is False for c in loaded)
+
+    listed = mgr.list_sources()
+    assert [s.name for s in listed["jobs"]] == ["lifecycle", "progress"]
+    assert [s.name for s in listed["system"]] == ["breaker", "gpu", "heartbeat", "load"]
+
+
+@pytest.mark.asyncio
+async def test_system_channel_admin_guard_and_live_system_manager_events() -> None:
+    from src.apps.system import SystemManager
+    from src.apps.system.helpers import HardwareCircuitBreaker
+
+    SystemManager.reset_instance()
+    bus = _InMemoryBus()
+    mgr = SseManager(redis_client=bus)
+    await mgr.start()
+
+    breaker = HardwareCircuitBreaker(failure_threshold=1, cooldown_period=60.0)
+    sm = SystemManager(circuit_breaker=breaker)
+
+    app = _build_test_app(mgr)
+    svc = EventStreamService(sse=mgr)
+    svc.bind_system_events(sm)
+    app.dependency_overrides[get_sse_service] = lambda: svc
+
+    user_token = create_token("usr_alice", tier="registered")
+    admin_token = create_token("usr_admin", tier="admin", scopes=("admin",))
+    transport = httpx.ASGITransport(app=app)
+
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            assert (await client.get("/api/v1/events/system/sources")).status_code == 401
+            assert (
+                await client.get(
+                    "/api/v1/events/system/sources",
+                    headers={"Authorization": f"Bearer {user_token}"},
+                )
+            ).status_code == 403
+            assert (
+                await client.get(f"/api/v1/events/system/stream?token={user_token}")
+            ).status_code == 403
+
+            lines_admin: list[str] = []
+
+            async def _consume() -> None:
+                async with client.stream("GET", f"/api/v1/events/system/stream?token={admin_token}") as resp:
+                    assert resp.status_code == 200
+                    async for line in resp.aiter_lines():
+                        lines_admin.append(line)
+                        if "server_shutdown" in line:
+                            break
+
+            consumer = asyncio.create_task(_consume())
+            for _ in range(50):
+                if mgr.stats().active_connections == 1:
+                    break
+                await asyncio.sleep(0.02)
+
+            sm.notify_hardware_anomaly("gpu", "cuda_oom_test")
+            sm.reset_device_circuit("gpu")
+            await asyncio.sleep(0.05)
+            await mgr.stop()
+            await asyncio.wait_for(consumer, timeout=5.0)
+
+        events = _parse_sse(lines_admin)
+        event_names = [ev.get("event") for ev in events]
+        assert event_names == [
+            "connected",
+            "gpu.anomaly",
+            "breaker.opened",
+            "breaker.closed",
+            "shutdown",
+        ]
+        anomaly_data = json.loads(events[1]["data"])
+        assert anomaly_data["entity_id"] == "gpu"
+        assert anomaly_data["meta"]["reason"] == "cuda_oom_test"
+    finally:
+        sm.set_event_hook(None)
+        SystemManager.reset_instance()
+

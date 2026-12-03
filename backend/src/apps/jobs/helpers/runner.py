@@ -123,6 +123,7 @@ class JobRunner:
         kwargs: Optional[dict] = None,
         timeout: Optional[float] = None,
         register_pid: Optional[Callable[[int, list[str]], None]] = None,
+        mark_complete: bool = True,
     ) -> Optional[str]:
         effective_timeout = timeout or Settings.JOB_MAX_RUNTIME
         request_id_ctx.set(job.job_id)
@@ -151,7 +152,8 @@ class JobRunner:
                 executor(*args, **target_kwargs),
                 timeout=effective_timeout,
             )
-            job.complete(output)
+            if mark_complete:
+                job.complete(output)
             execution_ms = round((time.monotonic() - job.started_at) * 1000.0, 2)
             queue_wait_ms = round((job.started_at - job.created_at) * 1000.0, 2)
             logger.info(

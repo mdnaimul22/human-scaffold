@@ -245,3 +245,106 @@ async def test_system_manager_start_async_banner_status_and_config_reload() -> N
         assert sm.get_active_count("network") == 0
     finally:
         await sm.stop_async()
+
+
+@pytest.mark.asyncio
+async def test_system_manager_hot_reload_updates_all_runtime_properties_and_diff_log() -> None:
+    from src.config import format_env_changes
+
+    assert format_env_changes({
+        "SYSTEM_HEARTBEAT_INTERVAL_SEC": (60.0, 300.0),
+        "JWT_SECRET_KEY": ("old", "new"),
+    }) == "JWT_SECRET_KEY=***, SYSTEM_HEARTBEAT_INTERVAL_SEC=60.0->300.0"
+
+    sm = get_system_manager()
+    rel_cfg = f"tmp/test_tmp/sys_hot_all_{os.getpid()}_{uuid.uuid4().hex[:6]}.env"
+    tracked_keys = (
+        "SYSTEM_CONFIG_FILE",
+        "SYSTEM_REAPER_INTERVAL_SEC",
+        "SYSTEM_GPU_CANARY_TIMEOUT_SEC",
+        "SYSTEM_BREAKER_FAILURE_THRESHOLD",
+        "SYSTEM_BREAKER_COOLDOWN_SEC",
+        "SYSTEM_BREAKER_HALF_OPEN_TIMEOUT_SEC",
+        "SYSTEM_HEARTBEAT_INTERVAL_SEC",
+        "SYSTEM_GPU_TEMP_HYSTERESIS_C",
+        "SYSTEM_GPU_TRANSITION_COOLDOWN_SEC",
+    )
+    orig_settings = {k: Settings.__dict__[k] for k in tracked_keys}
+    orig_env = {k: os.environ.get(k) for k in tracked_keys}
+    try:
+        Settings.SYSTEM_CONFIG_FILE = rel_cfg
+        sm._sync_config_state()
+        write_text(
+            rel_cfg,
+            "\n".join([
+                "SYSTEM_REAPER_INTERVAL_SEC=45.0",
+                "SYSTEM_GPU_CANARY_TIMEOUT_SEC=7.5",
+                "SYSTEM_BREAKER_FAILURE_THRESHOLD=5",
+                "SYSTEM_BREAKER_COOLDOWN_SEC=120.0",
+                "SYSTEM_BREAKER_HALF_OPEN_TIMEOUT_SEC=25.0",
+                "SYSTEM_HEARTBEAT_INTERVAL_SEC=300.0",
+                "SYSTEM_GPU_TEMP_HYSTERESIS_C=7",
+                "SYSTEM_GPU_TRANSITION_COOLDOWN_SEC=45.0",
+            ]) + "\n",
+        )
+        changed = await sm._check_config_reload()
+        assert "SYSTEM_REAPER_INTERVAL_SEC" in changed
+        assert sm.reaper_interval == 45.0
+        assert sm.probe.canary_timeout == 7.5
+        assert sm.circuit_breaker.failure_threshold == 5
+        assert sm.circuit_breaker.cooldown_period == 120.0
+        assert sm.circuit_breaker.half_open_timeout == 25.0
+
+        status = sm.get_status_snapshot(force_refresh=False)
+        assert status.active_limits["SYSTEM_HEARTBEAT_INTERVAL_SEC"] == 300.0
+        assert status.active_limits["SYSTEM_REAPER_INTERVAL_SEC"] == 45.0
+        assert status.active_limits["SYSTEM_GPU_TEMP_HYSTERESIS_C"] == 7
+        assert status.active_limits["SYSTEM_GPU_TRANSITION_COOLDOWN_SEC"] == 45.0
+    finally:
+        for k, v in orig_settings.items():
+            Settings.__dict__[k] = v
+        for k, v in orig_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        delete(rel_cfg)
+
+
+def test_system_manager_gpu_transition_log_cooldown_suppresses_spam(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import MagicMock
+    from src.apps.system import GpuHealthState
+    import src.apps.system.manager as mgr_mod
+
+    sm = get_system_manager()
+    snap = sm.get_snapshot()
+    monkeypatch.setattr(Settings, "SYSTEM_GPU_TRANSITION_COOLDOWN_SEC", 120.0)
+    monkeypatch.setattr(Settings, "SYSTEM_LOAD_TRANSITION_COOLDOWN_SEC", 120.0)
+    warn_spy = MagicMock()
+    info_spy = MagicMock()
+    monkeypatch.setattr(mgr_mod.logger, "warning", warn_spy)
+    monkeypatch.setattr(mgr_mod.logger, "info", info_spy)
+
+    sm._log_gpu_transition(snap, GpuHealthState.HEALTHY, GpuHealthState.THERMAL_THROTTLED, "temp=85C>=83C", 100.0)
+    assert warn_spy.call_count == 1
+    assert sm._suppressed_gpu_logs == 0
+
+    sm._log_gpu_transition(snap, GpuHealthState.THERMAL_THROTTLED, GpuHealthState.HEALTHY, "healthy", 105.0)
+    sm._log_gpu_transition(snap, GpuHealthState.HEALTHY, GpuHealthState.THERMAL_THROTTLED, "temp=86C>=83C", 110.0)
+    sm._log_gpu_transition(snap, GpuHealthState.HEALTHY, GpuHealthState.THERMAL_THROTTLED, "temp=84C>=83C", 250.0)
+    assert info_spy.call_count == 0
+    assert warn_spy.call_count == 1
+    assert sm._suppressed_gpu_logs == 3
+
+    sm._log_gpu_transition(snap, GpuHealthState.THERMAL_THROTTLED, GpuHealthState.HEALTHY, "healthy", 251.0)
+    assert info_spy.call_count == 1
+    assert "from=thermal_throttled to=healthy" in info_spy.call_args[0][0]
+    assert "suppressed=3" in info_spy.call_args[0][0]
+    assert sm._suppressed_gpu_logs == 0
+
+    budget = sm.get_budget(snap)
+    sm._log_load_transition(snap, LoadLevel.NORMAL, LoadLevel.ELEVATED, "cpu=76%", budget, 0, 100.0)
+    sm._log_load_transition(snap, LoadLevel.ELEVATED, LoadLevel.NORMAL, "healthy", budget, 0, 110.0)
+    assert info_spy.call_count == 1
+    sm._log_load_transition(snap, LoadLevel.NORMAL, LoadLevel.EMERGENCY, "cpu=97%", budget, 0, 115.0)
+    assert warn_spy.call_count == 3

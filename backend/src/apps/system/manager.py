@@ -1,10 +1,11 @@
 from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
+import inspect
 import threading
 import time
-from typing import AsyncGenerator, Callable, Optional
-from src.config import EnvChanges, Settings, get_env_reloader, setup_logger
+from typing import AsyncGenerator, Awaitable, Callable, Optional
+from src.config import EnvChanges, Settings, format_env_changes, get_env_reloader, setup_logger
 from .schema import (
     CircuitState,
     CpuTelemetry,
@@ -37,6 +38,11 @@ from .helpers import (
 )
 
 logger = setup_logger(Settings.LOG_DIR / "system.log", name="apps.system.manager")
+
+SystemEventHook = Callable[
+    [str, str, str, dict[str, str | int | float | bool]],
+    Awaitable[object] | object,
+]
 
 
 async def _manager_sleep(interval: float) -> None:
@@ -76,9 +82,7 @@ class SystemManager:
             lease_tracker=self.lease_tracker,
             validator=self.validator,
         )
-        self.reaper_interval: float = (
-            reaper_interval if reaper_interval is not None else Settings.SYSTEM_REAPER_INTERVAL_SEC
-        )
+        self._explicit_reaper_interval = reaper_interval
         self._running: bool = False
         self._reaper_task: Optional[asyncio.Task[None]] = None
         self._sampler_task: Optional[asyncio.Task[None]] = None
@@ -86,13 +90,30 @@ class SystemManager:
         self._banner_logged: bool = False
         self._last_load_level: Optional[LoadLevel] = None
         self._last_gpu_health: Optional[GpuHealthState] = None
+        self._last_logged_load: Optional[LoadLevel] = None
+        self._last_logged_gpu: Optional[GpuHealthState] = None
         self._last_heartbeat_at: float = 0.0
+        self._last_load_log_at: float = 0.0
+        self._suppressed_load_logs: int = 0
+        self._last_gpu_log_at: float = 0.0
+        self._suppressed_gpu_logs: int = 0
+        self._event_hook: Optional[SystemEventHook] = None
         get_env_reloader().register(
             name="system",
             env_path_fn=lambda: Settings.SYSTEM_CONFIG_FILE,
             prefixes=("SYSTEM_",),
             on_change=self._on_env_changed,
         )
+
+    @property
+    def reaper_interval(self) -> float:
+        if self._explicit_reaper_interval is not None:
+            return self._explicit_reaper_interval
+        return Settings.SYSTEM_REAPER_INTERVAL_SEC
+
+    @reaper_interval.setter
+    def reaper_interval(self, value: float) -> None:
+        self._explicit_reaper_interval = value
 
     @classmethod
     def get_instance(cls) -> SystemManager:
@@ -146,6 +167,8 @@ class SystemManager:
         with self._lock:
             self._last_load_level = level
             self._last_gpu_health = gpu_health
+            self._last_logged_load = level
+            self._last_logged_gpu = gpu_health
             self._last_heartbeat_at = time.monotonic()
             should_banner = not self._banner_logged
             self._banner_logged = True
@@ -182,8 +205,10 @@ class SystemManager:
     def _sync_config_state(self) -> None:
         get_env_reloader().sync_entry("system")
 
-    async def _on_env_changed(self, _changes: EnvChanges) -> None:
+    async def _on_env_changed(self, changes: EnvChanges) -> None:
         self.allocator.sync_from_settings()
+        if changes:
+            logger.info(f"system.config.applied {format_env_changes(changes)}")
 
     async def _check_config_reload(self) -> list[str]:
         changes = await get_env_reloader().check_entry_async("system")
@@ -310,6 +335,158 @@ class SystemManager:
             f"vram={used_mb}/{total_mb}MB free={free_mb}MB state={gpu_health.value})"
         )
 
+    def set_event_hook(self, hook: Optional[SystemEventHook]) -> None:
+        self._event_hook = hook
+
+    def _emit_event(
+        self,
+        source: str,
+        event_type: str,
+        entity_id: str,
+        meta: dict[str, str | int | float | bool],
+    ) -> None:
+        hook = self._event_hook
+        if hook is None:
+            return
+        try:
+            outcome = hook(source, event_type, entity_id, meta)
+        except Exception as exc:
+            logger.debug(f"System event hook skipped for '{source}.{event_type}': {exc}")
+            return
+        if inspect.isawaitable(outcome):
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                if inspect.iscoroutine(outcome):
+                    outcome.close()
+                return
+
+            async def _run_hook() -> None:
+                try:
+                    await outcome
+                except Exception as exc:
+                    logger.debug(f"Async system event hook skipped for '{source}.{event_type}': {exc}")
+
+            loop.create_task(_run_hook())
+
+    def _emit_breaker_transition(
+        self,
+        device: str,
+        prev: CircuitState,
+        curr: CircuitState,
+        reason: str = "",
+    ) -> None:
+        if curr == prev:
+            return
+        event_map = {
+            CircuitState.OPEN: "opened",
+            CircuitState.HALF_OPEN: "half_open",
+            CircuitState.CLOSED: "closed",
+        }
+        event_type = event_map.get(curr)
+        if event_type is None:
+            return
+        meta: dict[str, str | int | float | bool] = {"device": device, "from": prev.value, "to": curr.value}
+        if reason:
+            meta["reason"] = reason[:200]
+        self._emit_event("breaker", event_type, device, meta)
+
+    def _log_load_transition(
+        self,
+        snapshot: HardwareTelemetrySnapshot,
+        prev: LoadLevel,
+        curr: LoadLevel,
+        reason: str,
+        budget: SystemResourceBudget,
+        active_leases: int,
+        now_mono: float,
+    ) -> None:
+        if curr == self._last_logged_load:
+            self._suppressed_load_logs += 1
+            return
+        cooldown = Settings.SYSTEM_LOAD_TRANSITION_COOLDOWN_SEC
+        is_emergency = curr == LoadLevel.EMERGENCY
+        if (
+            not is_emergency
+            and cooldown > 0.0
+            and self._last_load_log_at > 0.0
+            and (now_mono - self._last_load_log_at) < cooldown
+        ):
+            self._suppressed_load_logs += 1
+            return
+        logged_prev = self._last_logged_load if self._last_logged_load is not None else prev
+        suppressed = self._suppressed_load_logs
+        self._suppressed_load_logs = 0
+        self._last_load_log_at = now_mono
+        self._last_logged_load = curr
+        log_fn = logger.warning if curr.severity_rank > logged_prev.severity_rank else logger.info
+        supp_tag = f" suppressed={suppressed}" if suppressed > 0 else ""
+        log_fn(
+            f"system.load.transition from={logged_prev.value} to={curr.value} "
+            f"reason=\"{reason}\" cpu={snapshot.cpu.load_percent:.1f}% "
+            f"ram={snapshot.ram.percent:.1f}%(avail={budget.available_ram_mb}MB) "
+            f"active_leases={active_leases}{supp_tag}"
+        )
+        self._emit_event(
+            "load",
+            "transition",
+            "host",
+            {
+                "from": logged_prev.value,
+                "to": curr.value,
+                "reason": reason[:200],
+                "cpu_pct": round(snapshot.cpu.load_percent, 1),
+                "ram_pct": round(snapshot.ram.percent, 1),
+                "available_ram_mb": budget.available_ram_mb,
+                "active_leases": active_leases,
+            },
+        )
+
+    def _log_gpu_transition(
+        self,
+        snapshot: HardwareTelemetrySnapshot,
+        prev: GpuHealthState,
+        curr: GpuHealthState,
+        reason: str,
+        now_mono: float,
+    ) -> None:
+        if curr == self._last_logged_gpu:
+            self._suppressed_gpu_logs += 1
+            return
+        cooldown = Settings.SYSTEM_GPU_TRANSITION_COOLDOWN_SEC
+        if cooldown > 0.0 and self._last_gpu_log_at > 0.0 and (now_mono - self._last_gpu_log_at) < cooldown:
+            self._suppressed_gpu_logs += 1
+            return
+        logged_prev = self._last_logged_gpu if self._last_logged_gpu is not None else prev
+        suppressed = self._suppressed_gpu_logs
+        self._suppressed_gpu_logs = 0
+        self._last_gpu_log_at = now_mono
+        self._last_logged_gpu = curr
+        log_fn = logger.info if curr == GpuHealthState.HEALTHY else logger.warning
+        gpu = snapshot.gpu
+        free_vram_mb = (gpu.free_vram_bytes // (1024 * 1024)) if gpu is not None else 0
+        primary = gpu.devices[0] if (gpu is not None and gpu.devices) else None
+        temp = primary.temperature_c if primary is not None else 0
+        util = primary.gpu_util_percent if primary is not None else 0.0
+        supp_tag = f" suppressed={suppressed}" if suppressed > 0 else ""
+        log_fn(
+            f"system.gpu.transition from={logged_prev.value} to={curr.value} "
+            f"reason=\"{reason}\" free_vram={free_vram_mb}MB temp={temp}C util={util:.0f}%{supp_tag}"
+        )
+        self._emit_event(
+            "gpu",
+            "transition",
+            "gpu",
+            {
+                "from": logged_prev.value,
+                "to": curr.value,
+                "reason": reason[:200],
+                "free_vram_mb": free_vram_mb,
+                "temp_c": temp,
+                "util_pct": round(util, 1),
+            },
+        )
+
     def _emit_transitions_and_heartbeat(
         self,
         snapshot: HardwareTelemetrySnapshot,
@@ -323,26 +500,13 @@ class SystemManager:
         now_mono = time.monotonic()
 
         if self._last_load_level is not None and level != self._last_load_level:
-            log_fn = logger.warning if level.severity_rank > self._last_load_level.severity_rank else logger.info
-            log_fn(
-                f"system.load.transition from={self._last_load_level.value} to={level.value} "
-                f"reason=\"{load_reason}\" cpu={snapshot.cpu.load_percent:.1f}% "
-                f"ram={snapshot.ram.percent:.1f}%(avail={budget.available_ram_mb}MB) "
-                f"active_leases={ledger.active_leases}"
+            self._log_load_transition(
+                snapshot, self._last_load_level, level, load_reason, budget, ledger.active_leases, now_mono
             )
         self._last_load_level = level
 
         if self._last_gpu_health is not None and gpu_health != self._last_gpu_health:
-            log_fn = logger.info if gpu_health == GpuHealthState.HEALTHY else logger.warning
-            gpu = snapshot.gpu
-            free_vram_mb = (gpu.free_vram_bytes // (1024 * 1024)) if gpu is not None else 0
-            primary = gpu.devices[0] if (gpu is not None and gpu.devices) else None
-            temp = primary.temperature_c if primary is not None else 0
-            util = primary.gpu_util_percent if primary is not None else 0.0
-            log_fn(
-                f"system.gpu.transition from={self._last_gpu_health.value} to={gpu_health.value} "
-                f"reason=\"{gpu_reason}\" free_vram={free_vram_mb}MB temp={temp}C util={util:.0f}%"
-            )
+            self._log_gpu_transition(snapshot, self._last_gpu_health, gpu_health, gpu_reason, now_mono)
         self._last_gpu_health = gpu_health
 
         if (now_mono - self._last_heartbeat_at) >= Settings.SYSTEM_HEARTBEAT_INTERVAL_SEC:
@@ -356,6 +520,23 @@ class SystemManager:
                 f"gpu_sess:{ledger.committed_gpu_sessions}/{budget.max_gpu_sessions} "
                 f"vram:{ledger.committed_vram_mb}/{budget.usable_vram_mb}MB}}"
             )
+            self._emit_event(
+                "heartbeat",
+                "snapshot",
+                "host",
+                {
+                    "load_level": level.value,
+                    "cpu_pct": round(snapshot.cpu.load_percent, 1),
+                    "ram_pct": round(snapshot.ram.percent, 1),
+                    "available_ram_mb": budget.available_ram_mb,
+                    "gpu_health": gpu_health.value,
+                    "active_leases": ledger.active_leases,
+                    "committed_threads": ledger.committed_threads,
+                    "committed_ram_mb": ledger.committed_ram_mb,
+                    "committed_gpu_sessions": ledger.committed_gpu_sessions,
+                    "committed_vram_mb": ledger.committed_vram_mb,
+                },
+            )
 
     async def _sampler_step(self) -> None:
         await self._check_config_reload()
@@ -365,6 +546,8 @@ class SystemManager:
             self._banner_logged = True
             self._last_load_level = level
             self._last_gpu_health = gpu_health
+            self._last_logged_load = level
+            self._last_logged_gpu = gpu_health
             self._last_heartbeat_at = time.monotonic()
             self._log_startup_banner(snapshot, level, gpu_health, gpu_reason, budget)
             return
@@ -457,9 +640,16 @@ class SystemManager:
                 "SYSTEM_GPU_MAX_VRAM_USAGE_PERCENT": Settings.SYSTEM_GPU_MAX_VRAM_USAGE_PERCENT,
                 "SYSTEM_GPU_MIN_FREE_VRAM_MB": Settings.SYSTEM_GPU_MIN_FREE_VRAM_MB,
                 "SYSTEM_GPU_MAX_TEMP_C": Settings.SYSTEM_GPU_MAX_TEMP_C,
+                "SYSTEM_GPU_TEMP_HYSTERESIS_C": Settings.SYSTEM_GPU_TEMP_HYSTERESIS_C,
+                "SYSTEM_GPU_RECOVERY_STREAK": Settings.SYSTEM_GPU_RECOVERY_STREAK,
+                "SYSTEM_GPU_TRANSITION_COOLDOWN_SEC": Settings.SYSTEM_GPU_TRANSITION_COOLDOWN_SEC,
+                "SYSTEM_LOAD_TRANSITION_COOLDOWN_SEC": Settings.SYSTEM_LOAD_TRANSITION_COOLDOWN_SEC,
                 "SYSTEM_GPU_MAX_UTIL_PERCENT": Settings.SYSTEM_GPU_MAX_UTIL_PERCENT,
                 "SYSTEM_GPU_MAX_SESSIONS": Settings.SYSTEM_GPU_MAX_SESSIONS,
                 "SYSTEM_GPU_ALLOWED_TIERS": Settings.SYSTEM_GPU_ALLOWED_TIERS,
+                "SYSTEM_HEARTBEAT_INTERVAL_SEC": Settings.SYSTEM_HEARTBEAT_INTERVAL_SEC,
+                "SYSTEM_TELEMETRY_POLL_INTERVAL_SEC": Settings.SYSTEM_TELEMETRY_POLL_INTERVAL_SEC,
+                "SYSTEM_REAPER_INTERVAL_SEC": self.reaper_interval,
             },
         )
 
@@ -471,23 +661,37 @@ class SystemManager:
         return self._build_status_snapshot(snapshot)
 
     def can_execute_device(self, device: str) -> bool:
-        return self.circuit_breaker.can_execute(device)
+        prev = self.circuit_breaker.get_state(device)
+        allowed = self.circuit_breaker.can_execute(device)
+        curr = self.circuit_breaker.get_state(device)
+        self._emit_breaker_transition(device, prev, curr)
+        return allowed
 
     def record_device_success(self, device: str) -> None:
+        prev = self.circuit_breaker.get_state(device)
         self.circuit_breaker.record_success(device)
+        curr = self.circuit_breaker.get_state(device)
+        self._emit_breaker_transition(device, prev, curr)
 
     def record_device_failure(self, device: str, reason: str = "") -> None:
+        prev = self.circuit_breaker.get_state(device)
         self.circuit_breaker.record_failure(device, reason=reason)
+        curr = self.circuit_breaker.get_state(device)
+        self._emit_breaker_transition(device, prev, curr, reason=reason)
 
     def notify_hardware_anomaly(self, device: str, reason: str) -> None:
         logger.warning(f"system.hardware.anomaly device={device} reason=\"{reason}\"")
+        self._emit_event("gpu", "anomaly", device, {"device": device, "reason": reason[:200]})
         self.record_device_failure(device, reason=reason)
 
     def get_device_circuit_state(self, device: str) -> CircuitState:
         return self.circuit_breaker.get_state(device)
 
     def reset_device_circuit(self, device: str) -> None:
+        prev = self.circuit_breaker.get_state(device)
         self.circuit_breaker.reset(device)
+        curr = self.circuit_breaker.get_state(device)
+        self._emit_breaker_transition(device, prev, curr, reason="manual_reset")
 
     def reset_all_circuits(self) -> None:
         self.circuit_breaker.reset_all()

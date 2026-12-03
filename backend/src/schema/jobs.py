@@ -31,6 +31,7 @@ class JobProgress(BaseModel):
     status: JobStatus
     progress: int = Field(default=0, ge=0, le=100)
     message: str = ""
+    user_id: Optional[str] = None
     artifact_url: Optional[str] = None
     error: Optional[str] = None
     metadata: Optional[dict[str, str | int | float | bool | list | dict | None]] = None

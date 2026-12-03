@@ -68,3 +68,35 @@ class RedisPubSub:
                 await pubsub.aclose()
             except Exception as close_err:
                 logger.debug(f"PubSub pclose error on '{pattern}': {close_err}")
+
+    async def spublish(self, channel: str, message: str) -> int:
+        client = self._pool.require_client()
+        qualified = self._pool.qualify(channel)
+        try:
+            return int(await client.spublish(qualified, message))
+        except Exception as exc:
+            raise ExternalServiceError("Redis", f"Redis spublish failed on '{channel}': {exc}") from exc
+
+    async def ssubscribe(self, channel: str) -> AsyncGenerator[str, None]:
+        client = self._pool.require_client()
+        qualified = self._pool.qualify(channel)
+        pubsub = client.pubsub()
+        try:
+            await pubsub.ssubscribe(qualified)
+            while True:
+                msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
+                if msg and msg.get("type") == "smessage":
+                    data = msg.get("data")
+                    if data is not None:
+                        yield str(data)
+        except asyncio.CancelledError:
+            return
+        except Exception as exc:
+            logger.error(f"Redis ssubscribe error on '{channel}': {exc}")
+            raise ExternalServiceError("Redis", f"Redis ssubscribe failed on '{channel}': {exc}") from exc
+        finally:
+            try:
+                await pubsub.sunsubscribe(qualified)
+                await pubsub.aclose()
+            except Exception as close_err:
+                logger.debug(f"PubSub sclose error on '{channel}': {close_err}")

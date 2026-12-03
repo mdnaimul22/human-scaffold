@@ -128,6 +128,7 @@ async def test_backpressure_scope_filter_and_connection_cap() -> None:
             mgr._broker.subscribe("gov")
 
         await mgr.publish("gov", "tasks", "updated", entity_id="t1", scope="proj-a")
+        await mgr.publish("gov", "audit", "created", entity_id="a0", scope="")
         await mgr.publish("gov", "audit", "created", entity_id="a1", scope="proj-b")
         await mgr.publish("gov", "audit", "created", entity_id="a2", scope="proj-a")
         await mgr.publish("gov", "audit", "created", entity_id="a3", scope="proj-a")
@@ -237,3 +238,145 @@ async def test_event_source_response_stream_headers_and_graceful_shutdown() -> N
     assert audit_payload["scope"] == "gpt-gov"
     assert audit_payload["meta"] == {"latency_ms": 12}
     assert events[1]["id"] == audit_payload["id"]
+
+
+@pytest.mark.asyncio
+async def test_sse_broker_reconnects_after_transient_pubsub_failure() -> None:
+    class _FlakyBus(_InMemoryRedisBus):
+        def __init__(self) -> None:
+            super().__init__()
+            self.attempts = 0
+
+        async def subscribe(self, channel: str) -> AsyncGenerator[str, None]:
+            self.attempts += 1
+            if self.attempts == 1:
+                raise ConnectionError("Transient Redis drop")
+            async for item in super().subscribe(channel):
+                yield item
+
+    bus = _FlakyBus()
+    mgr = SseManager(redis_client=bus)
+    mgr.register_source("jobs", SseSourceSpec(name="progress", description="Progress", event_types=["updated"]))
+    await mgr.start()
+    sub = mgr._broker.subscribe("jobs", scope="job-rec")
+    try:
+        for _ in range(40):
+            if bus.attempts >= 2 and bus.listener_count("sse:jobs") == 1:
+                break
+            await asyncio.sleep(0.02)
+        assert bus.attempts >= 2
+
+        await mgr.publish("jobs", "progress", "updated", entity_id="job-rec", scope="job-rec", meta={"pct": 90})
+        received = await asyncio.wait_for(sub.queue.get(), timeout=2.0)
+        assert received is not None
+        assert received.meta == {"pct": 90}
+    finally:
+        await mgr._broker.unsubscribe(sub)
+        await mgr.stop()
+
+
+@pytest.mark.asyncio
+async def test_per_scope_sse_channel_isolates_workers_and_supports_sharded_pubsub() -> None:
+    import fnmatch
+
+    class _FullPubSubBus(_InMemoryRedisBus):
+        def __init__(self) -> None:
+            super().__init__()
+            self._patterns: dict[str, set[asyncio.Queue[tuple[str, str]]]] = {}
+            self.published_channels: list[str] = []
+            self.spublished_channels: list[str] = []
+
+        async def publish(self, channel: str, message: str) -> int:
+            self.published_channels.append(channel)
+            delivered = await super().publish(channel, message)
+            for pattern, queues in list(self._patterns.items()):
+                if fnmatch.fnmatch(channel, pattern):
+                    for q in tuple(queues):
+                        await q.put((channel, message))
+                        delivered += 1
+            return delivered
+
+        async def psubscribe(self, pattern: str) -> AsyncGenerator[tuple[str, str], None]:
+            q: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
+            self._patterns.setdefault(pattern, set()).add(q)
+            try:
+                while True:
+                    yield await q.get()
+            except asyncio.CancelledError:
+                return
+            finally:
+                subs = self._patterns.get(pattern)
+                if subs is not None:
+                    subs.discard(q)
+                    if not subs:
+                        self._patterns.pop(pattern, None)
+
+        async def spublish(self, channel: str, message: str) -> int:
+            self.spublished_channels.append(channel)
+            return await super().publish(channel, message)
+
+        async def ssubscribe(self, channel: str) -> AsyncGenerator[str, None]:
+            async for item in self.subscribe(channel):
+                yield item
+
+    bus = _FullPubSubBus()
+    worker_a = SseManager(redis_client=bus, redis_prefix="sse", scoped_pubsub=True)
+    worker_b = SseManager(redis_client=bus, redis_prefix="sse", scoped_pubsub=True)
+    admin_w = SseManager(redis_client=bus, redis_prefix="sse", scoped_pubsub=True)
+    spec = SseSourceSpec(name="progress", description="Progress", event_types=["updated"])
+    for w in (worker_a, worker_b, admin_w):
+        w.register_source("jobs", spec)
+        await w.start()
+
+    sub_a = worker_a._broker.subscribe("jobs", scope="job-1")
+    sub_b = worker_b._broker.subscribe("jobs", scope="job-2")
+    sub_admin = admin_w._broker.subscribe("jobs", scope="")
+    try:
+        for _ in range(40):
+            if (
+                bus.listener_count("sse:jobs:scope:job-1") == 1
+                and bus.listener_count("sse:jobs:scope:job-2") == 1
+                and len(bus._patterns.get("sse:jobs*", ())) == 1
+            ):
+                break
+            await asyncio.sleep(0.02)
+
+        assert bus.listener_count("sse:jobs:scope:job-1") == 1
+        assert bus.listener_count("sse:jobs:scope:job-2") == 1
+        # Neither scoped worker subscribes to the global sse:jobs channel
+        assert bus.listener_count("sse:jobs") == 0
+
+        await worker_a.publish("jobs", "progress", "updated", entity_id="job-1", scope="job-1", meta={"pct": 50})
+        await worker_b.publish("jobs", "progress", "updated", entity_id="job-2", scope="job-2", meta={"pct": 80})
+
+        env_a = await asyncio.wait_for(sub_a.queue.get(), timeout=2.0)
+        env_b = await asyncio.wait_for(sub_b.queue.get(), timeout=2.0)
+        assert env_a is not None and env_a.entity_id == "job-1"
+        assert env_b is not None and env_b.entity_id == "job-2"
+        assert sub_a.queue.empty()
+        assert sub_b.queue.empty()
+        assert bus.published_channels == ["sse:jobs:scope:job-1", "sse:jobs:scope:job-2"]
+
+        adm_1 = await asyncio.wait_for(sub_admin.queue.get(), timeout=2.0)
+        adm_2 = await asyncio.wait_for(sub_admin.queue.get(), timeout=2.0)
+        assert {adm_1.entity_id, adm_2.entity_id} == {"job-1", "job-2"}  # type: ignore[union-attr]
+
+        # Verify sharded Pub/Sub (SPUBLISH / SSUBSCRIBE) routing when enabled
+        sharded_mgr = SseManager(redis_client=bus, redis_prefix="sse", scoped_pubsub=True, sharded_pubsub=True)
+        sharded_mgr.register_source("jobs", spec)
+        await sharded_mgr.start()
+        sub_s = sharded_mgr._broker.subscribe("jobs", scope="job-shard")
+        await asyncio.sleep(0.03)
+        await sharded_mgr.publish("jobs", "progress", "updated", entity_id="job-shard", scope="job-shard", meta={"pct": 100})
+        env_s = await asyncio.wait_for(sub_s.queue.get(), timeout=2.0)
+        assert env_s is not None and env_s.entity_id == "job-shard"
+        assert bus.spublished_channels == ["sse:jobs:scope:job-shard"]
+        await sharded_mgr._broker.unsubscribe(sub_s)
+        await sharded_mgr.stop()
+    finally:
+        await worker_a._broker.unsubscribe(sub_a)
+        await worker_b._broker.unsubscribe(sub_b)
+        await admin_w._broker.unsubscribe(sub_admin)
+        await worker_a.stop()
+        await worker_b.stop()
+        await admin_w.stop()

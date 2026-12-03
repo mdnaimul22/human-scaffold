@@ -147,3 +147,32 @@ async def test_job_submission_redis_dedup_hit(mock_redis) -> None:
     assert job.status == JobStatus.PROCESSING
     assert job.progress == 42
     assert worker.execute_job.call_count == 0
+    # Remote proxy must NOT be cached in local _jobs (prevents stale status & memory leak)
+    assert "redis_owner_job" not in jobs
+    mock_redis.set_val.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_job_submission_releases_redis_dedup_when_distributed_quota_rejects(mock_redis) -> None:
+    sub, jobs, _, worker = _create_submission()
+    mock_redis.connected = True
+    mock_redis.acquire_dedup = AsyncMock(return_value=(True, "sub_quota_reject"))
+    mock_redis.release_dedup = AsyncMock(return_value=True)
+    mock_redis.acquire_concurrency_quota = AsyncMock(return_value=(False, 1))
+
+    async def dummy_exec(*args, **kwargs) -> str:
+        return "out"
+
+    with patch("src.apps.jobs.helpers.control.get_redis_manager", return_value=mock_redis):
+        with pytest.raises(RateLimitError):
+            await sub.submit(
+                job_id="sub_quota_reject",
+                service_type="download",
+                client_ip="10.0.0.88",
+                executor=dummy_exec,
+                content_hash="hash_should_release",
+            )
+
+    mock_redis.release_dedup.assert_awaited_once_with("job:dedup:hash_should_release", "sub_quota_reject")
+    assert "sub_quota_reject" not in jobs
+    assert worker.execute_job.call_count == 0

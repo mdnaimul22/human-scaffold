@@ -15,6 +15,24 @@ ReloadCallback = Callable[[EnvChanges], None | Awaitable[None]]
 
 logger = setup_logger(Settings.LOG_DIR / "config.log", name="config.reloader")
 
+_SECRET_MARKERS: tuple[str, ...] = ("SECRET", "PASSWORD", "TOKEN", "KEY", "CREDENTIAL", "DSN", "DATABASE_URL")
+
+
+def _is_secret_key(key: str) -> bool:
+    upper = key.upper()
+    return any(marker in upper for marker in _SECRET_MARKERS)
+
+
+def format_env_changes(changes: EnvChanges) -> str:
+    parts: list[str] = []
+    for k in sorted(changes.keys()):
+        if _is_secret_key(k):
+            parts.append(f"{k}=***")
+        else:
+            old_val, new_val = changes[k]
+            parts.append(f"{k}={old_val}->{new_val}")
+    return ", ".join(parts)
+
 
 def _file_signature(env_path: str) -> Optional[tuple[float, str]]:
     if not exists(env_path):
@@ -135,8 +153,8 @@ class EnvHotReloader:
         try:
             changes = reload_env_namespace(cfg_path, prefixes=entry.prefixes, exact_keys=entry.exact_keys)
             if changes:
-                keys = ",".join(sorted(changes.keys()))
-                logger.info(f"config.reloaded name={entry.name} path={cfg_path} updated={keys}")
+                diff = format_env_changes(changes)
+                logger.info(f"config.reloaded name={entry.name} path={cfg_path} updated={diff}")
             return changes, entry.on_change
         except Exception as err:
             logger.error(f"config.reload_failed name={entry.name} path={cfg_path} error={err}")

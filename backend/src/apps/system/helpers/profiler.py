@@ -29,6 +29,8 @@ class HardwareProfiler:
         self._current_level: LoadLevel = LoadLevel.NORMAL
         self._cool_streak: int = 0
         self._last_reason: str = "healthy"
+        self._gpu_thermal_active: bool = False
+        self._gpu_cool_streak: int = 0
 
     @property
     def min_ram_available_mb(self) -> int:
@@ -156,16 +158,50 @@ class HardwareProfiler:
             self._current_level = LoadLevel.NORMAL
             self._cool_streak = 0
             self._last_reason = "healthy"
+            self._gpu_thermal_active = False
+            self._gpu_cool_streak = 0
 
-    def evaluate_gpu_health(
-        self,
-        snapshot: HardwareTelemetrySnapshot,
-        breaker: Optional[HardwareCircuitBreaker] = None,
-        device: str = "gpu",
-    ) -> tuple[GpuHealthState, str]:
+    def _check_gpu_thermal(self, temp_c: int) -> Optional[str]:
+        max_temp = Settings.SYSTEM_GPU_MAX_TEMP_C
+        cool_target = max(0, max_temp - Settings.SYSTEM_GPU_TEMP_HYSTERESIS_C)
+        required = Settings.SYSTEM_GPU_RECOVERY_STREAK
+        with self._lock:
+            if temp_c >= max_temp:
+                self._gpu_thermal_active = True
+                self._gpu_cool_streak = 0
+                return f"temp={temp_c}C>={max_temp}C"
+            if self._gpu_thermal_active:
+                if temp_c > cool_target:
+                    self._gpu_cool_streak = 0
+                    return f"temp={temp_c}C>{cool_target}C (hysteresis)"
+                self._gpu_cool_streak += 1
+                if self._gpu_cool_streak < required:
+                    return f"temp={temp_c}C<={cool_target}C (cooling {self._gpu_cool_streak}/{required})"
+                self._gpu_thermal_active = False
+                self._gpu_cool_streak = 0
+        return None
+
+    @staticmethod
+    def _check_gpu_vram(gpu: GpuTelemetry) -> Optional[str]:
+        if gpu.total_vram_bytes <= 0:
+            return None
+        total_vram_mb = max(1, gpu.total_vram_bytes // (1024 * 1024))
+        free_vram_mb = gpu.free_vram_bytes // (1024 * 1024)
+        used_vram_pct = ((total_vram_mb - free_vram_mb) / total_vram_mb) * 100.0
+        if free_vram_mb < Settings.SYSTEM_GPU_MIN_FREE_VRAM_MB:
+            return f"free_vram={free_vram_mb}MB<{Settings.SYSTEM_GPU_MIN_FREE_VRAM_MB}MB"
+        if used_vram_pct >= Settings.SYSTEM_GPU_MAX_VRAM_USAGE_PERCENT:
+            return f"vram={used_vram_pct:.1f}%>={Settings.SYSTEM_GPU_MAX_VRAM_USAGE_PERCENT:.1f}%"
+        return None
+
+    @staticmethod
+    def _check_gpu_ready(
+        gpu: Optional[GpuTelemetry],
+        breaker: Optional[HardwareCircuitBreaker],
+        device: str,
+    ) -> Optional[tuple[GpuHealthState, str]]:
         if not Settings.SYSTEM_GPU_ENABLED:
             return GpuHealthState.DISABLED, "GPU disabled via SYSTEM_GPU_ENABLED=false"
-        gpu = snapshot.gpu
         if gpu is None or not gpu.is_available:
             reason = gpu.unavailable_reason if (gpu is not None and gpu.unavailable_reason) else "No GPU detected"
             return GpuHealthState.UNAVAILABLE, reason
@@ -173,21 +209,29 @@ class HardwareProfiler:
             return GpuHealthState.CAPABILITY_FAILED, gpu.verification_failure_reason or "Accelerator capability unverified"
         if breaker is not None and breaker.is_tripped(device):
             return GpuHealthState.CIRCUIT_OPEN, f"Device circuit {device} is OPEN"
+        return None
 
-        primary = gpu.devices[0] if gpu.devices else None
+    def evaluate_gpu_health(
+        self,
+        snapshot: HardwareTelemetrySnapshot,
+        breaker: Optional[HardwareCircuitBreaker] = None,
+        device: str = "gpu",
+    ) -> tuple[GpuHealthState, str]:
+        gpu = snapshot.gpu
+        blocked = self._check_gpu_ready(gpu, breaker, device)
+        if blocked is not None:
+            return blocked
+
+        primary = gpu.devices[0] if (gpu is not None and gpu.devices) else None
         temp_c = primary.temperature_c if primary is not None else 0
         gpu_util = primary.gpu_util_percent if primary is not None else 0.0
 
-        if temp_c >= Settings.SYSTEM_GPU_MAX_TEMP_C:
-            return GpuHealthState.THERMAL_THROTTLED, f"temp={temp_c}C>={Settings.SYSTEM_GPU_MAX_TEMP_C}C"
+        thermal_reason = self._check_gpu_thermal(temp_c)
+        if thermal_reason is not None:
+            return GpuHealthState.THERMAL_THROTTLED, thermal_reason
         if gpu_util >= Settings.SYSTEM_GPU_MAX_UTIL_PERCENT:
             return GpuHealthState.UTIL_SATURATED, f"gpu_util={gpu_util:.1f}%>={Settings.SYSTEM_GPU_MAX_UTIL_PERCENT:.1f}%"
-        if gpu.total_vram_bytes > 0:
-            total_vram_mb = max(1, gpu.total_vram_bytes // (1024 * 1024))
-            free_vram_mb = gpu.free_vram_bytes // (1024 * 1024)
-            used_vram_pct = ((total_vram_mb - free_vram_mb) / total_vram_mb) * 100.0
-            if free_vram_mb < Settings.SYSTEM_GPU_MIN_FREE_VRAM_MB:
-                return GpuHealthState.VRAM_PRESSURED, f"free_vram={free_vram_mb}MB<{Settings.SYSTEM_GPU_MIN_FREE_VRAM_MB}MB"
-            if used_vram_pct >= Settings.SYSTEM_GPU_MAX_VRAM_USAGE_PERCENT:
-                return GpuHealthState.VRAM_PRESSURED, f"vram={used_vram_pct:.1f}%>={Settings.SYSTEM_GPU_MAX_VRAM_USAGE_PERCENT:.1f}%"
+        vram_reason = self._check_gpu_vram(gpu) if gpu is not None else None
+        if vram_reason is not None:
+            return GpuHealthState.VRAM_PRESSURED, vram_reason
         return GpuHealthState.HEALTHY, "healthy"

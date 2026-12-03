@@ -35,7 +35,7 @@ class HardwareProbe:
         self.circuit_breaker = circuit_breaker or get_circuit_breaker()
         self.gpu_detector = gpu_detector or GpuDetector()
         self._explicit_cache_ttl = cache_ttl
-        self.canary_timeout = canary_timeout if canary_timeout is not None else Settings.SYSTEM_GPU_CANARY_TIMEOUT_SEC
+        self._explicit_canary_timeout = canary_timeout
         self._cached_snapshot: Optional[HardwareTelemetrySnapshot] = None
         self._cached_at: float = 0.0
         self._cpu_ewma: Optional[float] = None
@@ -52,6 +52,16 @@ class HardwareProbe:
         if self._explicit_cache_ttl is not None:
             return self._explicit_cache_ttl
         return Settings.SYSTEM_TELEMETRY_CACHE_TTL_SEC
+
+    @property
+    def canary_timeout(self) -> float:
+        if self._explicit_canary_timeout is not None:
+            return self._explicit_canary_timeout
+        return Settings.SYSTEM_GPU_CANARY_TIMEOUT_SEC
+
+    @canary_timeout.setter
+    def canary_timeout(self, value: float) -> None:
+        self._explicit_canary_timeout = value
 
     def _get_loop_lock(self) -> asyncio.Lock:
         try:

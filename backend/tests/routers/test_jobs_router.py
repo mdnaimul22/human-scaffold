@@ -326,3 +326,83 @@ async def test_jobs_router_events_streams_scoped_sse() -> None:
     payload = json.loads(events[1]["data"])
     assert payload["entity_id"] == "job_alice"
     assert payload["meta"] == {"pct": 75}
+
+
+@pytest.mark.asyncio
+async def test_jobs_router_redis_state_prevents_idor_and_rejects_missing_events_stream() -> None:
+    from unittest.mock import patch
+
+    bus = _InMemoryBus()
+    sse_mgr = SseManager(redis_client=bus)
+    await sse_mgr.start()
+    jm = JobManager(system_manager=_FakeSystemManager(), journal_path="tmp/test_tmp/jobs_router_journal.json")
+
+    # Job exists only in Redis (e.g. evicted from local memory or running on another worker)
+    alice_rec = JobRecord("job_redis_alice", "transcode", "127.0.0.1", user_id="usr_alice")
+    alice_rec.status = JobStatus.PROCESSING
+    alice_rec.progress = 55
+    redis_kv = {f"job:state:job_redis_alice": alice_rec.to_progress().model_dump_json()}
+
+    guest_rec = JobRecord("job_guest", "transcode", "127.0.0.1", user_id=None)
+    jm._jobs["job_guest"] = guest_rec
+
+    class _MockRedis:
+        connected = True
+
+        async def get(self, key: str):
+            return redis_kv.get(key)
+
+    app = _build_test_app(jm, sse_mgr)
+    alice_token = create_token("usr_alice", tier="registered")
+    bob_token = create_token("usr_bob", tier="registered")
+    transport = httpx.ASGITransport(app=app)
+
+    try:
+        with patch("src.services.apps.jobs.get_redis_manager", return_value=_MockRedis()), \
+             patch("src.apps.jobs.manager.get_redis_manager", return_value=_MockRedis()):
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                # Bob cannot access Alice's job stored only in Redis (IDOR blocked)
+                assert (
+                    await client.get(
+                        "/api/v1/jobs/job_redis_alice/status",
+                        headers={"Authorization": f"Bearer {bob_token}"},
+                    )
+                ).status_code == 403
+                assert (
+                    await client.post(
+                        "/api/v1/jobs/job_redis_alice/cancel",
+                        headers={"Authorization": f"Bearer {bob_token}"},
+                    )
+                ).status_code == 403
+                assert (
+                    await client.get(
+                        "/api/v1/jobs/job_redis_alice/events",
+                        headers={"Authorization": f"Bearer {bob_token}"},
+                    )
+                ).status_code == 403
+
+                # Alice can read her own job from Redis
+                ok_resp = await client.get(
+                    "/api/v1/jobs/job_redis_alice/status",
+                    headers={"Authorization": f"Bearer {alice_token}"},
+                )
+                assert ok_resp.status_code == 200
+                assert ok_resp.json()["progress"] == 55
+
+                # Bob cannot hijack an unowned/guest job
+                assert (
+                    await client.get(
+                        "/api/v1/jobs/job_guest/status",
+                        headers={"Authorization": f"Bearer {bob_token}"},
+                    )
+                ).status_code == 403
+
+                # Nonexistent job events returns 404 instead of opening a ghost stream
+                assert (
+                    await client.get(
+                        "/api/v1/jobs/nonexistent_job/events",
+                        headers={"Authorization": f"Bearer {alice_token}"},
+                    )
+                ).status_code == 404
+    finally:
+        await sse_mgr.stop()

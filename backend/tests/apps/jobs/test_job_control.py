@@ -63,3 +63,54 @@ async def test_job_control_registration_and_release_lifecycle() -> None:
 def test_job_control_strictly_requires_system_manager() -> None:
     with pytest.raises(ExternalServiceError):
         JobControl(None)
+
+
+@pytest.mark.asyncio
+async def test_job_control_distributed_quota_enforces_limits_across_workers() -> None:
+    from unittest.mock import patch
+    from src.config import Settings
+
+    class _SharedQuotaRedis:
+        connected = True
+
+        def __init__(self) -> None:
+            self.counts: dict[str, int] = {}
+
+        async def acquire_concurrency_quota(
+            self, keys: tuple[str, ...], limits: tuple[int, ...], ttl: int = 1860
+        ) -> tuple[bool, int]:
+            for idx, (k, lim) in enumerate(zip(keys, limits), start=1):
+                if self.counts.get(k, 0) >= lim:
+                    return False, idx
+            for k in keys:
+                self.counts[k] = self.counts.get(k, 0) + 1
+            return True, 0
+
+        async def release_concurrency_quota(self, keys: tuple[str, ...]) -> None:
+            for k in keys:
+                val = self.counts.get(k, 0)
+                if val > 1:
+                    self.counts[k] = val - 1
+                else:
+                    self.counts.pop(k, None)
+
+    shared_redis = _SharedQuotaRedis()
+    sm = SystemManager.get_instance()
+    ctrl_worker_a = JobControl(sm)
+    ctrl_worker_b = JobControl(sm)
+    ip = "203.0.113.42"
+
+    with patch("src.apps.jobs.helpers.control.get_redis_manager", return_value=shared_redis):
+        # Fill IP quota across worker A
+        for i in range(Settings.MAX_ACTIVE_JOBS_PER_IP):
+            await ctrl_worker_a.acquire_distributed_quota(f"j_a_{i}", ip, user_id=f"u_{i}", tier="registered")
+
+        # Worker B has 0 local active jobs, yet must be rejected by shared Redis IP quota!
+        with pytest.raises(RateLimitError):
+            await ctrl_worker_b.acquire_distributed_quota("j_b_over", ip, user_id="u_other", tier="registered")
+
+        # Releasing one job on Worker A frees a slot for Worker B
+        await ctrl_worker_a.release_job(ip, None, job_id="j_a_0", user_id="u_0")
+        await ctrl_worker_b.acquire_distributed_quota("j_b_ok", ip, user_id="u_other", tier="registered")
+        assert shared_redis.counts[f"job:quota:ip:{ip}"] == Settings.MAX_ACTIVE_JOBS_PER_IP
+        await ctrl_worker_b.release_job(ip, None, job_id="j_b_ok", user_id="u_other")

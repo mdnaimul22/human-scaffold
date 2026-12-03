@@ -1,0 +1,46 @@
+{
+  "channels": [
+    {
+      "channel": "jobs",
+      "public": false,
+      "sources": [
+        {
+          "name": "lifecycle",
+          "description": "Job admission, resource leasing, completion, cancellation, and failure transitions",
+          "event_types": ["queued", "leasing", "committing", "complete", "canceled", "failed", "timeout"]
+        },
+        {
+          "name": "progress",
+          "description": "Live job execution progress updates",
+          "event_types": ["updated"]
+        }
+      ]
+    },
+    {
+      "channel": "system",
+      "public": false,
+      "sources": [
+        {
+          "name": "load",
+          "description": "Host CPU/RAM load level transitions (normal, elevated, critical, emergency)",
+          "event_types": ["transition"]
+        },
+        {
+          "name": "gpu",
+          "description": "GPU health state transitions and hardware anomalies",
+          "event_types": ["transition", "anomaly"]
+        },
+        {
+          "name": "breaker",
+          "description": "Hardware device circuit breaker state transitions",
+          "event_types": ["opened", "half_open", "closed"]
+        },
+        {
+          "name": "heartbeat",
+          "description": "Periodic system telemetry and lease commitment snapshots",
+          "event_types": ["snapshot"]
+        }
+      ]
+    }
+  ]
+}

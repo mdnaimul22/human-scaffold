@@ -18,3 +18,5 @@ class SseSettings(BaseSettings):
         default="data/apps/sse/channels.json",
         validation_alias="SSE_CHANNELS_FILE",
     )
+    SSE_SCOPED_PUBSUB: bool = Field(default=True, validation_alias="SSE_SCOPED_PUBSUB")
+    SSE_SHARDED_PUBSUB: bool = Field(default=False, validation_alias="SSE_SHARDED_PUBSUB")

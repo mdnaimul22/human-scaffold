@@ -145,3 +145,61 @@ def test_job_record_tier_preservation() -> None:
     assert restored.metadata is not None
     assert restored.metadata.get("tier") == "premium"
 
+
+@pytest.mark.asyncio
+async def test_job_record_signal_does_not_sync_flush_progress_and_preserves_redis_order() -> None:
+    import json
+    from src.apps.jobs.helpers.journal import JobJournalStore
+
+    store = JobJournalStore("tmp/test_nonblocking_journal.json")
+    store.flush = MagicMock()  # type: ignore[method-assign]
+    JobRecord._journal_store = store
+
+    redis_writes: list[str] = []
+
+    class _SlowOrderedRedis:
+        connected = True
+
+        async def set_val(self, key: str, value: str, ex: int | None = None, nx: bool = False) -> bool:
+            if '"progress":20' in value:
+                await asyncio.sleep(0.03)
+            redis_writes.append(value)
+            return True
+
+    class _DummySse:
+        async def publish(self, *args, **kwargs) -> None:
+            return None
+
+    try:
+        with patch("src.apps.jobs.helpers.journal.get_redis_manager", return_value=_SlowOrderedRedis()), \
+             patch("src.apps.jobs.helpers.journal.get_sse_manager", return_value=_DummySse()):
+            job = JobRecord("j_order_1", "video", "127.0.0.1", user_id="usr_order")
+            job.update(20, "Step 1", JobStatus.PROCESSING)
+            job.update(60, "Step 2")
+            job.complete("tmp/out.mp4")
+
+            # Synchronous flush must NOT have been called on progress ticks inside _signal()
+            assert store.flush.call_count == 0
+            assert job._dispatch_task is not None
+            await job._dispatch_task
+
+        assert len(redis_writes) == 3
+        final_payload = json.loads(redis_writes[-1])
+        assert final_payload["status"] == "complete"
+        assert final_payload["progress"] == 100
+        assert final_payload["user_id"] == "usr_order"
+    finally:
+        JobRecord._journal_store = None
+
+
+def test_job_record_to_progress_excludes_resource_permit_object() -> None:
+    class _PermitObj:
+        pass
+
+    job = JobRecord("j_meta_1", "video", "127.0.0.1", user_id="usr_1")
+    job.metadata = {"resource_permit": _PermitObj(), "tier": "premium"}
+    prog = job.to_progress()
+    assert prog.metadata is not None
+    assert "resource_permit" not in prog.metadata
+    assert prog.metadata["tier"] == "premium"
+

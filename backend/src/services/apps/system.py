@@ -4,6 +4,7 @@ import os
 import shutil
 import time
 from src.apps.jobs import get_job_manager
+from src.apps.redis import get_redis_manager
 from src.apps.system import GpuHealthState, SystemStatusSnapshot, get_system_manager
 from src.config import Settings, setup_logger
 from src.db import get_db_manager
@@ -89,6 +90,30 @@ class SystemService:
                 status=SubsystemStatus.UNHEALTHY,
                 latency_ms=round(latency, 2),
                 message=f"Database connection error: {e}",
+            )
+
+    async def _check_redis(self) -> SubsystemHealthReport:
+        t0 = time.perf_counter()
+        try:
+            is_ok = await asyncio.wait_for(get_redis_manager().ping(), timeout=1.0)
+            latency = (time.perf_counter() - t0) * 1000.0
+            if is_ok:
+                return SubsystemHealthReport(
+                    status=SubsystemStatus.HEALTHY,
+                    latency_ms=round(latency, 2),
+                    message="Redis reachable and responsive",
+                )
+            return SubsystemHealthReport(
+                status=SubsystemStatus.UNHEALTHY,
+                latency_ms=round(latency, 2),
+                message="Redis ping failed",
+            )
+        except Exception as e:
+            latency = (time.perf_counter() - t0) * 1000.0
+            return SubsystemHealthReport(
+                status=SubsystemStatus.UNHEALTHY,
+                latency_ms=round(latency, 2),
+                message=f"Redis connection error: {e}",
             )
 
     def _check_storage(self) -> StorageHealthReport:
@@ -189,16 +214,23 @@ class SystemService:
                 return self._cached_readiness
 
             db_report = await self._check_database()
+            redis_report = await self._check_redis()
             storage_report = self._check_storage()
             gpu_report = self._check_gpu()
             egress_report = self._check_egress()
             jobs_report = self._check_jobs()
 
             degraded_reasons: list[str] = []
-            is_unready = self._is_shutting_down or (db_report.status == SubsystemStatus.UNHEALTHY) or (storage_report.status == SubsystemStatus.UNHEALTHY)
+            is_unready = (
+                self._is_shutting_down
+                or (db_report.status == SubsystemStatus.UNHEALTHY)
+                or (redis_report.status == SubsystemStatus.UNHEALTHY)
+                or (storage_report.status == SubsystemStatus.UNHEALTHY)
+            )
 
             for name, rep in (
                 ("database", db_report),
+                ("redis", redis_report),
                 ("storage", storage_report),
                 ("gpu", gpu_report),
                 ("egress", egress_report),
@@ -216,6 +248,7 @@ class SystemService:
 
             checks = ReadinessChecks(
                 database=db_report,
+                redis=redis_report,
                 storage=storage_report,
                 gpu_governor=gpu_report,
                 network_egress=egress_report,
