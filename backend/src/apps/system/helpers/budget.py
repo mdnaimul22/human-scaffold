@@ -22,9 +22,9 @@ class PermitAllocationDecision(BaseModel):
     gpu_device_id: int = -1
     allocated_vram_mb: int = Field(default=0, ge=0)
     hwaccel: str = "cpu"
-    preferred_encoder: str = "libx264"
+    compute_backend: str = "cpu"
     token_type: str = TokenType.CPU.value
-    workload_enum: WorkloadType = WorkloadType.ENCODE
+    workload_enum: WorkloadType = WorkloadType.COMPUTE
     gpu_downgrade_reason: Optional[str] = None
 
 
@@ -32,14 +32,12 @@ class ResourceBudgetCalculator:
     @staticmethod
     def resolve_workload_enum(workload_name: str, token_type: str) -> WorkloadType:
         norm = workload_name.strip().lower()
-        if norm == "video":
-            return WorkloadType.ENCODE
         for member in WorkloadType:
             if member.value == norm:
                 return member
         if token_type in (TokenType.GPU.value, TokenType.HYBRID.value):
-            return WorkloadType.ENCODE
-        return WorkloadType.DOWNLOAD
+            return WorkloadType.COMPUTE
+        return WorkloadType.CUSTOM
 
     @staticmethod
     def tier_cpu_ratio(user_tier: UserTier) -> float:
@@ -96,8 +94,8 @@ class ResourceBudgetCalculator:
             vram_static_cap = int(total_vram_mb * (Settings.SYSTEM_GPU_MAX_VRAM_USAGE_PERCENT / 100.0))
             vram_headroom_mb = max(0, free_vram_mb - Settings.SYSTEM_GPU_MIN_FREE_VRAM_MB)
             usable_vram_mb = min(vram_static_cap, vram_headroom_mb)
-            per_session_mb = max(1, Settings.SYSTEM_GPU_ENCODE_VRAM_MB)
-            max_gpu_sessions = min(Settings.SYSTEM_GPU_MAX_NVENC_SESSIONS, usable_vram_mb // per_session_mb)
+            per_session_mb = max(1, Settings.SYSTEM_GPU_SESSION_VRAM_MB)
+            max_gpu_sessions = min(Settings.SYSTEM_GPU_MAX_SESSIONS, usable_vram_mb // per_session_mb)
 
         return SystemResourceBudget(
             effective_cores=eff_cores,
@@ -123,7 +121,7 @@ class ResourceBudgetCalculator:
         budget: SystemResourceBudget,
         ledger: LedgerCommitmentSnapshot,
         unmaterialized_vram_mb: int,
-        encoder_available: bool,
+        device_available: bool,
     ) -> tuple[bool, int, int, str | None, str | None]:
         if not profile.gpu_capable:
             return False, -1, 0, None, None
@@ -132,13 +130,13 @@ class ResourceBudgetCalculator:
             return False, -1, 0, None, f"tier_not_gpu_eligible({user_tier.value})"
         if load_level.is_throttled:
             return False, -1, 0, f"load_throttled({load_level.value})", f"load_throttled({load_level.value})"
-        if not encoder_available or gpu_health == GpuHealthState.CIRCUIT_OPEN:
-            return False, -1, 0, "encoder_circuit_open", "encoder_circuit_open"
+        if not device_available or gpu_health == GpuHealthState.CIRCUIT_OPEN:
+            return False, -1, 0, "device_circuit_open", "device_circuit_open"
         if not budget.gpu_usable or snapshot.gpu is None:
             reason = gpu_health_reason or gpu_health.value
             return False, -1, 0, f"gpu_{gpu_health.value}:{reason}", f"gpu_{gpu_health.value}:{reason}"
         if ledger.committed_gpu_sessions >= budget.max_gpu_sessions:
-            reason = f"nvenc_sessions_full({ledger.committed_gpu_sessions}/{budget.max_gpu_sessions})"
+            reason = f"gpu_sessions_full({ledger.committed_gpu_sessions}/{budget.max_gpu_sessions})"
             return False, -1, 0, reason, reason
 
         total_vram_mb = snapshot.gpu.total_vram_bytes // (1024 * 1024)
@@ -170,10 +168,10 @@ class ResourceBudgetCalculator:
         if gpu_enabled:
             desired_threads = max(
                 profile.min_threads,
-                min(Settings.SYSTEM_GPU_ENCODE_CPU_THREADS, profile.max_thread_cap),
+                min(Settings.SYSTEM_GPU_CPU_THREADS, profile.max_thread_cap),
             )
             hwaccel = "cuda"
-            preferred_encoder = "h264_nvenc"
+            compute_backend = "cuda"
             token_type = (
                 profile.token_type
                 if profile.token_type in (TokenType.GPU.value, TokenType.HYBRID.value)
@@ -191,7 +189,7 @@ class ResourceBudgetCalculator:
             if user_tier == UserTier.GUEST and load_level.is_throttled:
                 desired_threads = 1
             hwaccel = "cpu"
-            preferred_encoder = "libx264"
+            compute_backend = "cpu"
             token_type = (
                 TokenType.CPU.value
                 if profile.token_type == TokenType.HYBRID.value
@@ -202,7 +200,7 @@ class ResourceBudgetCalculator:
         if is_compute and avail_threads < profile.min_threads:
             return None, "", "", "", f"cpu_budget_exhausted({ledger.committed_threads}/{budget.usable_cpu_threads})"
         allocated_threads = max(1, min(desired_threads, max(1, avail_threads)))
-        return allocated_threads, hwaccel, preferred_encoder, token_type, None
+        return allocated_threads, hwaccel, compute_backend, token_type, None
 
     def _compute_ram_allocation(
         self,
@@ -236,7 +234,7 @@ class ResourceBudgetCalculator:
         ledger: LedgerCommitmentSnapshot,
         unmaterialized_vram_mb: int,
         slot_capacity: int,
-        encoder_available: bool = True,
+        device_available: bool = True,
     ) -> tuple[Optional[PermitAllocationDecision], Optional[str]]:
         gpu_enabled, gpu_dev_id, alloc_vram_mb, downgrade_reason, exclusive_deny = self._evaluate_gpu_allocation(
             profile=profile,
@@ -248,21 +246,21 @@ class ResourceBudgetCalculator:
             budget=budget,
             ledger=ledger,
             unmaterialized_vram_mb=unmaterialized_vram_mb,
-            encoder_available=encoder_available,
+            device_available=device_available,
         )
         if not gpu_enabled:
             if (
                 profile.gpu_capable
-                and encoder_available
+                and device_available
                 and gpu_health == GpuHealthState.HEALTHY
                 and ledger.committed_gpu_sessions >= budget.max_gpu_sessions
                 and user_tier in (UserTier.REGISTERED, UserTier.PREMIUM)
             ):
-                return None, exclusive_deny or f"nvenc_sessions_full({ledger.committed_gpu_sessions}/{budget.max_gpu_sessions})"
+                return None, exclusive_deny or f"gpu_sessions_full({ledger.committed_gpu_sessions}/{budget.max_gpu_sessions})"
             if profile.is_exclusive_gpu:
                 return None, exclusive_deny or f"gpu_unavailable({gpu_health.value})"
 
-        threads, hwaccel, encoder, token_type, cpu_err = self._compute_thread_allocation(
+        threads, hwaccel, backend, token_type, cpu_err = self._compute_thread_allocation(
             profile, user_tier, load_level, budget, ledger, gpu_enabled, slot_capacity,
         )
         if threads is None:
@@ -281,7 +279,7 @@ class ResourceBudgetCalculator:
             gpu_device_id=gpu_dev_id,
             allocated_vram_mb=alloc_vram_mb,
             hwaccel=hwaccel,
-            preferred_encoder=encoder,
+            compute_backend=backend,
             token_type=token_type,
             workload_enum=self.resolve_workload_enum(profile.name, token_type),
             gpu_downgrade_reason=downgrade_reason,

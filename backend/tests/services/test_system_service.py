@@ -14,7 +14,7 @@ from src.services.apps.system import SystemService
         (GpuHealthState.THERMAL_THROTTLED, SubsystemStatus.DEGRADED),
         (GpuHealthState.UTIL_SATURATED, SubsystemStatus.DEGRADED),
         (GpuHealthState.CIRCUIT_OPEN, SubsystemStatus.DEGRADED),
-        (GpuHealthState.NVENC_FAILED, SubsystemStatus.DEGRADED),
+        (GpuHealthState.CAPABILITY_FAILED, SubsystemStatus.DEGRADED),
         (GpuHealthState.UNAVAILABLE, SubsystemStatus.UNHEALTHY),
         (GpuHealthState.DISABLED, SubsystemStatus.UNHEALTHY),
     ],

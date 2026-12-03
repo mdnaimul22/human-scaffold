@@ -18,7 +18,7 @@ class GpuHealthState(str, enum.Enum):
     THERMAL_THROTTLED = "thermal_throttled"
     UTIL_SATURATED = "util_saturated"
     CIRCUIT_OPEN = "circuit_open"
-    NVENC_FAILED = "nvenc_failed"
+    CAPABILITY_FAILED = "capability_failed"
     UNAVAILABLE = "unavailable"
     DISABLED = "disabled"
 
@@ -70,12 +70,12 @@ class GpuDeviceTelemetry(BaseModel):
     mem_util_percent: float = Field(default=0.0, ge=0.0, le=100.0)
     temperature_c: int = Field(default=0, ge=0)
     encoder_util_percent: float = Field(default=0.0, ge=0.0, le=100.0)
-    active_nvenc_sessions: int = Field(default=0, ge=0)
+    active_sessions: int = Field(default=0, ge=0)
 
 
 class GpuTelemetry(BaseModel):
     device_id: int = Field(default=0, ge=0)
-    name: str = Field(default="NVIDIA GPU", min_length=1)
+    name: str = Field(default="GPU", min_length=1)
     total_vram_bytes: int = Field(default=0, ge=0)
     free_vram_bytes: int = Field(default=0, ge=0)
     compute_capability: str = Field(default="0.0", pattern=r"^\d+\.\d+$")
@@ -84,9 +84,9 @@ class GpuTelemetry(BaseModel):
     device_count: int = Field(default=1, ge=0)
     devices: list[GpuDeviceTelemetry] = Field(default_factory=list)
     backend: GpuBackend = GpuBackend.NVML
-    nvenc_verified: bool = False
-    nvenc_encoders: list[str] = Field(default_factory=list)
-    nvenc_failure_reason: Optional[str] = None
+    accelerator_verified: bool = False
+    capabilities: list[str] = Field(default_factory=list)
+    verification_failure_reason: Optional[str] = None
     vaapi_available: bool = False
     unavailable_reason: Optional[str] = None
 
@@ -110,7 +110,7 @@ class GpuTelemetry(BaseModel):
 
     @property
     def is_usable(self) -> bool:
-        return (self.cuda_available and self.total_vram_bytes > 0 and self.nvenc_verified) or self.vaapi_available
+        return (self.cuda_available and self.total_vram_bytes > 0 and self.accelerator_verified) or self.vaapi_available
 
 
 class HardwareTelemetrySnapshot(BaseModel):

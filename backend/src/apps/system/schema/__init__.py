@@ -1,5 +1,5 @@
 from __future__ import annotations
-from .breaker import CircuitState, EncoderCircuitState
+from .breaker import CircuitState, DeviceCircuitState
 from .hardware import (
     CpuTelemetry,
     GpuBackend,
@@ -28,10 +28,8 @@ from .resource import (
 from .status import SystemStatusSnapshot
 
 __all__ = [
-    # breaker.py
     "CircuitState",
-    "EncoderCircuitState",
-    # hardware.py
+    "DeviceCircuitState",
     "CpuTelemetry",
     "GpuBackend",
     "GpuDeviceTelemetry",
@@ -39,7 +37,6 @@ __all__ = [
     "GpuTelemetry",
     "HardwareTelemetrySnapshot",
     "RamTelemetry",
-    # resource.py
     "LeaseReapReport",
     "LedgerCommitmentSnapshot",
     "LoadLevel",
@@ -54,6 +51,5 @@ __all__ = [
     "UserTier",
     "WorkloadProfile",
     "WorkloadType",
-    # status.py
     "SystemStatusSnapshot",
 ]

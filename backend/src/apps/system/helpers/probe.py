@@ -226,7 +226,7 @@ class HardwareProbe:
 
     def _sample_gpu_sync(self, force_capability_recheck: bool = False) -> Optional[GpuTelemetry]:
         return self.gpu_detector.sample(
-            include_nvenc_check=True,
+            include_capability_check=True,
             force_capability_recheck=force_capability_recheck,
         )
 

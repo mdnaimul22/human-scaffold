@@ -32,7 +32,7 @@ def test_hardware_telemetry_effective_cores() -> None:
     assert gpu_compat.backend == GpuBackend.NVML
     assert len(gpu_compat.devices) == 1
 
-    gpu_usable = gpu_compat.model_copy(update={"nvenc_verified": True, "nvenc_encoders": ["h264_nvenc"]})
+    gpu_usable = gpu_compat.model_copy(update={"accelerator_verified": True, "capabilities": ["cuda"]})
     assert gpu_usable.is_usable is True
 
 
@@ -64,8 +64,8 @@ def test_validators_enforce_invariants_and_vram_token_rules() -> None:
 
 
 def test_resource_budget_and_status_snapshot_models() -> None:
-    assert WorkloadType.EGRESS.value == "egress"
-    permit = ResourcePermit(job_id="j1", workload_name="render", hwaccel="cuda", gpu_enabled=True, gpu_device_id=0)
+    assert WorkloadType.NETWORK.value == "network"
+    permit = ResourcePermit(job_id="j1", workload_name="gpu", hwaccel="cuda", gpu_enabled=True, gpu_device_id=0)
     assert permit.hwaccel == "cuda"
     snap = SystemStatusSnapshot(
         timestamp=1.0,

@@ -27,7 +27,7 @@ _DEGRADED_GPU_STATES: frozenset[GpuHealthState] = frozenset({
     GpuHealthState.THERMAL_THROTTLED,
     GpuHealthState.UTIL_SATURATED,
     GpuHealthState.CIRCUIT_OPEN,
-    GpuHealthState.NVENC_FAILED,
+    GpuHealthState.CAPABILITY_FAILED,
 })
 _START_TIME = time.time()
 

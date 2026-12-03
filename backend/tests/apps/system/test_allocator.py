@@ -4,15 +4,16 @@ from src.apps.system.helpers import ResourceAllocator
 
 
 def test_allocator_seeds_default_profiles() -> None:
-    allocator = ResourceAllocator(max_encode_slots=2, max_download_slots=10, max_direct_slots=4)
-    assert allocator.has_profile("encode")
-    assert allocator.has_profile("download")
-    assert allocator.has_profile("direct")
-    assert allocator.has_profile("probe")
+    allocator = ResourceAllocator(max_compute_slots=2, max_io_slots=10, max_light_slots=4)
+    assert allocator.has_profile("compute")
+    assert allocator.has_profile("io")
+    assert allocator.has_profile("light")
+    assert allocator.has_profile("background")
     assert allocator.has_profile("ml")
-    assert allocator.has_profile("render")
-    assert allocator.get_capacity("encode", LoadLevel.NORMAL) == 2
-    assert allocator.get_capacity("download", LoadLevel.NORMAL) == 10
+    assert allocator.has_profile("gpu")
+    assert allocator.has_profile("network")
+    assert allocator.get_capacity("compute", LoadLevel.NORMAL) == 2
+    assert allocator.get_capacity("io", LoadLevel.NORMAL) == 10
 
 
 def test_allocator_dynamic_profile_registration() -> None:
@@ -43,40 +44,40 @@ def test_allocator_unknown_workload_fallback() -> None:
 
 
 def test_allocator_admission_and_release_lifecycle() -> None:
-    allocator = ResourceAllocator(max_encode_slots=1)
-    assert allocator.can_admit("encode", LoadLevel.NORMAL) is True
-    allocator.allocate("encode")
-    assert allocator.get_active("encode") == 1
-    assert allocator.can_admit("encode", LoadLevel.NORMAL) is False
+    allocator = ResourceAllocator(max_compute_slots=1)
+    assert allocator.can_admit("compute", LoadLevel.NORMAL) is True
+    allocator.allocate("compute")
+    assert allocator.get_active("compute") == 1
+    assert allocator.can_admit("compute", LoadLevel.NORMAL) is False
 
-    allocator.release("encode")
-    assert allocator.get_active("encode") == 0
-    assert allocator.can_admit("encode", LoadLevel.NORMAL) is True
+    allocator.release("compute")
+    assert allocator.get_active("compute") == 0
+    assert allocator.can_admit("compute", LoadLevel.NORMAL) is True
 
-    allocator.release("encode")
-    assert allocator.get_active("encode") == 0
+    allocator.release("compute")
+    assert allocator.get_active("compute") == 0
 
 
 def test_allocator_thread_safe_concurrent_allocations() -> None:
-    allocator = ResourceAllocator(max_download_slots=100)
+    allocator = ResourceAllocator(max_io_slots=100)
 
     def worker() -> None:
         for _ in range(50):
-            allocator.allocate("download")
-            allocator.release("download")
+            allocator.allocate("io")
+            allocator.release("io")
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
         futures = [executor.submit(worker) for _ in range(8)]
         for f in futures:
             f.result()
 
-    assert allocator.get_active("download") == 0
+    assert allocator.get_active("io") == 0
 
 
 def test_allocator_get_all_capacities() -> None:
-    allocator = ResourceAllocator(max_encode_slots=2, max_download_slots=4)
+    allocator = ResourceAllocator(max_compute_slots=2, max_io_slots=4)
     caps = allocator.get_all_capacities(LoadLevel.NORMAL)
-    assert "encode" in caps
-    assert "download" in caps
-    assert caps["encode"] == 2
-    assert caps["download"] == 4
+    assert "compute" in caps
+    assert "io" in caps
+    assert caps["compute"] == 2
+    assert caps["io"] == 4

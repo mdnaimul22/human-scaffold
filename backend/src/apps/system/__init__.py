@@ -2,7 +2,7 @@ from __future__ import annotations
 from .schema import (
     CircuitState,
     CpuTelemetry,
-    EncoderCircuitState,
+    DeviceCircuitState,
     GpuBackend,
     GpuDeviceTelemetry,
     GpuHealthState,
@@ -28,10 +28,9 @@ from .schema import (
 from .manager import SystemManager, get_system_manager
 
 __all__ = [
-    # schema
     "CircuitState",
     "CpuTelemetry",
-    "EncoderCircuitState",
+    "DeviceCircuitState",
     "GpuBackend",
     "GpuDeviceTelemetry",
     "GpuHealthState",
@@ -53,7 +52,6 @@ __all__ = [
     "UserTier",
     "WorkloadProfile",
     "WorkloadType",
-    # manager.py
     "SystemManager",
     "get_system_manager",
 ]

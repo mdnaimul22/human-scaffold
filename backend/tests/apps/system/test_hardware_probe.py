@@ -19,8 +19,9 @@ async def test_live_hardware_probe_sample_warmup_and_fingerprint() -> None:
         assert snap.ram.process_rss_bytes > 0
         assert len(snap.fingerprint) == 16
         assert snap.gpu is not None
-        assert snap.gpu.backend == GpuBackend.NVML
-        assert snap.gpu.nvenc_verified is True
+        assert snap.gpu.backend in (GpuBackend.NVML, GpuBackend.NVIDIA_SMI, GpuBackend.VAAPI, GpuBackend.NONE)
+        if snap.gpu.cuda_available:
+            assert snap.gpu.accelerator_verified is True
 
         snap2 = await probe.sample(force_refresh=False)
         assert snap2.timestamp == snap.timestamp

@@ -1,7 +1,7 @@
 from __future__ import annotations
 from ..schema import (
     CircuitState,
-    EncoderCircuitState,
+    DeviceCircuitState,
 )
 from .circuit_breaker import (
     HardwareCircuitBreaker,
@@ -23,7 +23,7 @@ from .validator import HardwareValidator, ResourceValidator
 __all__ = [
     # schema
     "CircuitState",
-    "EncoderCircuitState",
+    "DeviceCircuitState",
     # circuit_breaker.py
     "HardwareCircuitBreaker",
     "get_circuit_breaker",

@@ -18,7 +18,7 @@ def _make_snapshot(
     ram_pct: float = 40.0,
     ram_avail_mb: int = 4096,
     gpu_enabled: bool = True,
-    nvenc_verified: bool = True,
+    accelerator_verified: bool = True,
     free_vram_mb: int = 2400,
     total_vram_mb: int = 8192,
     temp_c: int = 48,
@@ -34,9 +34,9 @@ def _make_snapshot(
             compute_capability="8.6",
             driver_version="610.88",
             cuda_available=True,
-            nvenc_verified=nvenc_verified,
-            nvenc_encoders=["h264_nvenc"] if nvenc_verified else [],
-            nvenc_failure_reason=None if nvenc_verified else "canary failed",
+            accelerator_verified=accelerator_verified,
+            capabilities=["cuda"] if accelerator_verified else [],
+            verification_failure_reason=None if accelerator_verified else "canary failed",
             devices=[
                 GpuDeviceTelemetry(
                     device_id=0,
@@ -90,17 +90,17 @@ def test_profiler_gpu_health_states_and_non_mutating_circuit_check(monkeypatch: 
     breaker = HardwareCircuitBreaker(failure_threshold=1, cooldown_period=0.05)
 
     assert profiler.evaluate_gpu_health(_make_snapshot(), breaker)[0] == GpuHealthState.HEALTHY
-    assert profiler.evaluate_gpu_health(_make_snapshot(nvenc_verified=False), breaker)[0] == GpuHealthState.NVENC_FAILED
+    assert profiler.evaluate_gpu_health(_make_snapshot(accelerator_verified=False), breaker)[0] == GpuHealthState.CAPABILITY_FAILED
     assert profiler.evaluate_gpu_health(_make_snapshot(gpu_enabled=False), breaker)[0] == GpuHealthState.UNAVAILABLE
     assert profiler.evaluate_gpu_health(_make_snapshot(temp_c=88), breaker)[0] == GpuHealthState.THERMAL_THROTTLED
     assert profiler.evaluate_gpu_health(_make_snapshot(gpu_util_pct=92.0), breaker)[0] == GpuHealthState.UTIL_SATURATED
     assert profiler.evaluate_gpu_health(_make_snapshot(free_vram_mb=300), breaker)[0] == GpuHealthState.VRAM_PRESSURED
     assert profiler.evaluate_gpu_health(_make_snapshot(free_vram_mb=700, total_vram_mb=8192), breaker)[0] == GpuHealthState.VRAM_PRESSURED
 
-    breaker.record_failure("h264_nvenc", "driver error")
-    state, _ = profiler.evaluate_gpu_health(_make_snapshot(), breaker, encoder="h264_nvenc")
+    breaker.record_failure("gpu", "driver error")
+    state, _ = profiler.evaluate_gpu_health(_make_snapshot(), breaker, device="gpu")
     assert state == GpuHealthState.CIRCUIT_OPEN
-    details = breaker.get_circuit_details("h264_nvenc")
+    details = breaker.get_circuit_details("gpu")
     assert details.half_open_in_flight is False
 
     monkeypatch.setattr(Settings, "SYSTEM_GPU_ENABLED", False)

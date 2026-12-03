@@ -161,7 +161,7 @@ class HardwareProfiler:
         self,
         snapshot: HardwareTelemetrySnapshot,
         breaker: Optional[HardwareCircuitBreaker] = None,
-        encoder: str = "h264_nvenc",
+        device: str = "gpu",
     ) -> tuple[GpuHealthState, str]:
         if not Settings.SYSTEM_GPU_ENABLED:
             return GpuHealthState.DISABLED, "GPU disabled via SYSTEM_GPU_ENABLED=false"
@@ -169,10 +169,10 @@ class HardwareProfiler:
         if gpu is None or not gpu.is_available:
             reason = gpu.unavailable_reason if (gpu is not None and gpu.unavailable_reason) else "No GPU detected"
             return GpuHealthState.UNAVAILABLE, reason
-        if gpu.cuda_available and not gpu.nvenc_verified:
-            return GpuHealthState.NVENC_FAILED, gpu.nvenc_failure_reason or "NVENC canary unverified"
-        if breaker is not None and breaker.is_tripped(encoder):
-            return GpuHealthState.CIRCUIT_OPEN, f"Encoder circuit {encoder} is OPEN"
+        if gpu.cuda_available and not gpu.accelerator_verified:
+            return GpuHealthState.CAPABILITY_FAILED, gpu.verification_failure_reason or "Accelerator capability unverified"
+        if breaker is not None and breaker.is_tripped(device):
+            return GpuHealthState.CIRCUIT_OPEN, f"Device circuit {device} is OPEN"
 
         primary = gpu.devices[0] if gpu.devices else None
         temp_c = primary.temperature_c if primary is not None else 0

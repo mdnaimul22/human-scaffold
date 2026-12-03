@@ -3,13 +3,15 @@ import enum
 from typing import Optional
 from pydantic import BaseModel, Field
 
+
 class CircuitState(str, enum.Enum):
     CLOSED = "CLOSED"
     OPEN = "OPEN"
     HALF_OPEN = "HALF_OPEN"
 
-class EncoderCircuitState(BaseModel):
-    encoder_name: str
+
+class DeviceCircuitState(BaseModel):
+    device_name: str
     state: CircuitState = CircuitState.CLOSED
     consecutive_failures: int = Field(default=0, ge=0)
     total_failures: int = Field(default=0, ge=0)

@@ -166,13 +166,13 @@ class ResourceValidator:
         errors: list[str] = []
         if cap.total_cpu_cores < 1:
             errors.append("total_cpu_cores must be >= 1")
-        if cap.max_encode_slots < 1:
-            errors.append("max_encode_slots must be >= 1")
-        if cap.max_download_slots < 1:
-            errors.append("max_download_slots must be >= 1")
-        if cap.active_encode_leases < 0 or cap.active_download_leases < 0:
+        if cap.max_compute_slots < 1:
+            errors.append("max_compute_slots must be >= 1")
+        if cap.max_io_slots < 1:
+            errors.append("max_io_slots must be >= 1")
+        if cap.active_compute_leases < 0 or cap.active_io_leases < 0:
             errors.append("active lease counts must be >= 0")
-        if cap.active_total_leases < (cap.active_encode_leases + cap.active_download_leases):
+        if cap.active_total_leases < (cap.active_compute_leases + cap.active_io_leases):
             errors.append("active_total_leases is less than sum of active category leases")
         return len(errors) == 0, errors
 
@@ -185,10 +185,10 @@ class ResourceValidator:
         errors: list[str] = []
         if st.backoff_factor < 1.0:
             errors.append("backoff_factor must be >= 1.0")
-        if not (0.0 <= st.encode_reduction_ratio <= 1.0):
-            errors.append(f"encode_reduction_ratio ({st.encode_reduction_ratio}) out of bounds [0.0, 1.0]")
-        if not (0.0 <= st.download_reduction_ratio <= 1.0):
-            errors.append(f"download_reduction_ratio ({st.download_reduction_ratio}) out of bounds [0.0, 1.0]")
+        if not (0.0 <= st.compute_reduction_ratio <= 1.0):
+            errors.append(f"compute_reduction_ratio ({st.compute_reduction_ratio}) out of bounds [0.0, 1.0]")
+        if not (0.0 <= st.io_reduction_ratio <= 1.0):
+            errors.append(f"io_reduction_ratio ({st.io_reduction_ratio}) out of bounds [0.0, 1.0]")
         if st.is_throttled and not st.throttle_reason.strip():
             errors.append("throttle_reason cannot be empty when is_throttled is True")
         return len(errors) == 0, errors

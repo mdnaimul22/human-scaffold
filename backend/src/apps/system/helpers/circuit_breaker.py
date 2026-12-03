@@ -3,7 +3,7 @@ import threading
 import time
 from typing import Optional
 from src.config import Settings, setup_logger
-from ..schema import CircuitState, EncoderCircuitState
+from ..schema import CircuitState, DeviceCircuitState
 
 logger = setup_logger(Settings.LOG_DIR / "system.log", name="apps.system.circuit_breaker")
 
@@ -27,7 +27,7 @@ class HardwareCircuitBreaker:
         self.failure_threshold = eff_threshold
         self.cooldown_period = effective_cooldown
         self.half_open_timeout = eff_half_open
-        self._states: dict[str, EncoderCircuitState] = {}
+        self._states: dict[str, DeviceCircuitState] = {}
         self._lock = threading.Lock()
 
     @property
@@ -60,26 +60,26 @@ class HardwareCircuitBreaker:
                     )
         return cls._instance
 
-    def _get_or_create(self, encoder: str) -> EncoderCircuitState:
-        if encoder not in self._states:
-            self._states[encoder] = EncoderCircuitState(encoder_name=encoder)
-        return self._states[encoder]
+    def _get_or_create(self, device: str) -> DeviceCircuitState:
+        if device not in self._states:
+            self._states[device] = DeviceCircuitState(device_name=device)
+        return self._states[device]
 
-    def can_attempt(self, encoder: str) -> bool:
-        return self.can_execute(encoder)
+    def can_attempt(self, device: str) -> bool:
+        return self.can_execute(device)
 
-    def is_tripped(self, encoder: str) -> bool:
-        return self.get_state(encoder) == CircuitState.OPEN
+    def is_tripped(self, device: str) -> bool:
+        return self.get_state(device) == CircuitState.OPEN
 
-    def release_attempt(self, encoder: str) -> None:
+    def release_attempt(self, device: str) -> None:
         with self._lock:
-            if encoder in self._states:
-                self._states[encoder].half_open_in_flight = False
-                self._states[encoder].half_open_lease_expiry = 0.0
+            if device in self._states:
+                self._states[device].half_open_in_flight = False
+                self._states[device].half_open_lease_expiry = 0.0
 
-    def can_execute(self, encoder: str) -> bool:
+    def can_execute(self, device: str) -> bool:
         with self._lock:
-            state_rec = self._get_or_create(encoder)
+            state_rec = self._get_or_create(device)
             now = time.time()
             if state_rec.state == CircuitState.CLOSED:
                 return True
@@ -88,7 +88,7 @@ class HardwareCircuitBreaker:
                     state_rec.state = CircuitState.HALF_OPEN
                     state_rec.half_open_in_flight = True
                     state_rec.half_open_lease_expiry = now + self.half_open_timeout
-                    logger.info(f"Circuit breaker for {encoder} entered HALF_OPEN state")
+                    logger.info(f"Circuit breaker for {device} entered HALF_OPEN state")
                     return True
                 return False
             if state_rec.state == CircuitState.HALF_OPEN:
@@ -100,9 +100,9 @@ class HardwareCircuitBreaker:
                 return False
             return True
 
-    def record_success(self, encoder: str) -> None:
+    def record_success(self, device: str) -> None:
         with self._lock:
-            state_rec = self._get_or_create(encoder)
+            state_rec = self._get_or_create(device)
             now = time.time()
             state_rec.total_successes += 1
             state_rec.last_success_time = now
@@ -110,12 +110,12 @@ class HardwareCircuitBreaker:
             state_rec.half_open_in_flight = False
             state_rec.half_open_lease_expiry = 0.0
             if state_rec.state in (CircuitState.HALF_OPEN, CircuitState.OPEN):
-                logger.info(f"Hardware encoder {encoder} recovered, reset to CLOSED")
+                logger.info(f"Hardware device {device} recovered, reset to CLOSED")
             state_rec.state = CircuitState.CLOSED
 
-    def record_failure(self, encoder: str, reason: str = "") -> None:
+    def record_failure(self, device: str, reason: str = "") -> None:
         with self._lock:
-            state_rec = self._get_or_create(encoder)
+            state_rec = self._get_or_create(device)
             now = time.time()
             state_rec.consecutive_failures += 1
             state_rec.total_failures += 1
@@ -126,16 +126,16 @@ class HardwareCircuitBreaker:
             if state_rec.state == CircuitState.HALF_OPEN:
                 state_rec.state = CircuitState.OPEN
                 state_rec.cooldown_until = now + self.cooldown_period
-                logger.error(f"Half-open trial probe failed for {encoder}: {reason}")
+                logger.error(f"Half-open trial probe failed for {device}: {reason}")
                 return
             if state_rec.consecutive_failures >= self.failure_threshold:
                 state_rec.state = CircuitState.OPEN
                 state_rec.cooldown_until = now + self.cooldown_period
-                logger.error(f"Encoder {encoder} reached failure threshold, TRIPPED to OPEN: {reason}")
+                logger.error(f"Device {device} reached failure threshold, TRIPPED to OPEN: {reason}")
 
-    def get_state(self, encoder: str) -> CircuitState:
+    def get_state(self, device: str) -> CircuitState:
         with self._lock:
-            state_rec = self._get_or_create(encoder)
+            state_rec = self._get_or_create(device)
             now = time.time()
             if state_rec.state == CircuitState.OPEN and now >= state_rec.cooldown_until:
                 state_rec.state = CircuitState.HALF_OPEN
@@ -143,9 +143,9 @@ class HardwareCircuitBreaker:
                 state_rec.half_open_lease_expiry = 0.0
             return state_rec.state
 
-    def get_circuit_details(self, encoder: str) -> EncoderCircuitState:
+    def get_circuit_details(self, device: str) -> DeviceCircuitState:
         with self._lock:
-            state_rec = self._get_or_create(encoder)
+            state_rec = self._get_or_create(device)
             now = time.time()
             if state_rec.state == CircuitState.OPEN and now >= state_rec.cooldown_until:
                 state_rec.state = CircuitState.HALF_OPEN
@@ -153,23 +153,23 @@ class HardwareCircuitBreaker:
                 state_rec.half_open_lease_expiry = 0.0
             return state_rec.model_copy()
 
-    def reset(self, encoder: Optional[str] = None) -> None:
+    def reset(self, device: Optional[str] = None) -> None:
         with self._lock:
-            if encoder:
-                if encoder in self._states:
-                    self._states[encoder] = EncoderCircuitState(encoder_name=encoder)
-                    logger.info(f"Encoder circuit breaker reset for {encoder}")
+            if device:
+                if device in self._states:
+                    self._states[device] = DeviceCircuitState(device_name=device)
+                    logger.info(f"Device circuit breaker reset for {device}")
             else:
                 self._states.clear()
-                logger.info("All hardware encoder circuit breakers cleared")
+                logger.info("All hardware device circuit breakers cleared")
 
     def reset_all(self) -> None:
         self.reset(None)
 
-    def list_states(self) -> dict[str, EncoderCircuitState]:
+    def list_states(self) -> dict[str, DeviceCircuitState]:
         with self._lock:
             now = time.time()
-            result: dict[str, EncoderCircuitState] = {}
+            result: dict[str, DeviceCircuitState] = {}
             for name, state_rec in self._states.items():
                 if state_rec.state == CircuitState.OPEN and now >= state_rec.cooldown_until:
                     state_rec.state = CircuitState.HALF_OPEN

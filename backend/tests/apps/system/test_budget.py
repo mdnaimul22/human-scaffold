@@ -37,8 +37,8 @@ def _make_hw(
             compute_capability="8.6",
             driver_version="610.88",
             cuda_available=True,
-            nvenc_verified=True,
-            nvenc_encoders=["h264_nvenc"],
+            accelerator_verified=True,
+            capabilities=["cuda"],
             devices=[
                 GpuDeviceTelemetry(
                     device_id=0,
@@ -84,8 +84,8 @@ def test_budget_anti_oversubscription_fair_share_and_gpu_fallback() -> None:
     calc = ResourceBudgetCalculator()
     snap = _make_hw(cores=16, total_ram_mb=16384, avail_ram_mb=12000, process_rss_mb=200, with_gpu=True, total_vram_mb=8192, free_vram_mb=2448)
     budget = calc.compute_usable_budget(snap, GpuHealthState.HEALTHY)
-    encode_profile = WorkloadProfile(
-        name="encode",
+    compute_profile = WorkloadProfile(
+        name="compute",
         token_type=TokenType.HYBRID.value,
         base_slots=3,
         max_thread_cap=8,
@@ -97,7 +97,7 @@ def test_budget_anti_oversubscription_fair_share_and_gpu_fallback() -> None:
     )
 
     decision_prem, deny = calc.calculate_permit(
-        profile=encode_profile,
+        profile=compute_profile,
         user_tier=UserTier.PREMIUM,
         load_level=LoadLevel.NORMAL,
         snapshot=snap,
@@ -111,13 +111,13 @@ def test_budget_anti_oversubscription_fair_share_and_gpu_fallback() -> None:
     assert deny is None and decision_prem is not None
     assert decision_prem.gpu_enabled is True
     assert decision_prem.hwaccel == "cuda"
-    assert decision_prem.preferred_encoder == "h264_nvenc"
-    assert decision_prem.allocated_threads == Settings.SYSTEM_GPU_ENCODE_CPU_THREADS
+    assert decision_prem.compute_backend == "cuda"
+    assert decision_prem.allocated_threads == Settings.SYSTEM_GPU_CPU_THREADS
     assert decision_prem.allocated_vram_mb == 512
-    assert decision_prem.workload_enum == WorkloadType.ENCODE
+    assert decision_prem.workload_enum == WorkloadType.COMPUTE
 
     decision_guest, deny_g = calc.calculate_permit(
-        profile=encode_profile,
+        profile=compute_profile,
         user_tier=UserTier.GUEST,
         load_level=LoadLevel.NORMAL,
         snapshot=snap,
@@ -135,7 +135,7 @@ def test_budget_anti_oversubscription_fair_share_and_gpu_fallback() -> None:
 
     budget_hot = calc.compute_usable_budget(snap, GpuHealthState.THERMAL_THROTTLED)
     decision_cpu_fb, _ = calc.calculate_permit(
-        profile=encode_profile,
+        profile=compute_profile,
         user_tier=UserTier.PREMIUM,
         load_level=LoadLevel.NORMAL,
         snapshot=snap,
@@ -178,7 +178,7 @@ def test_budget_rejects_when_cpu_or_ram_ledger_full() -> None:
     calc = ResourceBudgetCalculator()
     snap = _make_hw(cores=8, total_ram_mb=8192, avail_ram_mb=4096, process_rss_mb=100, with_gpu=False)
     budget = calc.compute_usable_budget(snap, GpuHealthState.UNAVAILABLE)
-    cpu_profile = WorkloadProfile(name="encode", token_type=TokenType.CPU.value, base_slots=2, min_threads=1, min_ram_mb=256)
+    cpu_profile = WorkloadProfile(name="compute", token_type=TokenType.CPU.value, base_slots=2, min_threads=1, min_ram_mb=256)
 
     dec_cpu_full, reason_cpu = calc.calculate_permit(
         profile=cpu_profile,

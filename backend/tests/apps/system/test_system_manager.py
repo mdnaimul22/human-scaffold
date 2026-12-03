@@ -73,21 +73,21 @@ async def test_system_manager_snapshot_async() -> None:
 
 def test_system_manager_circuit_breaker_flow() -> None:
     sm = get_system_manager()
-    encoder = "test_nvenc"
-    sm.reset_encoder_circuit(encoder)
+    device = "test_gpu"
+    sm.reset_device_circuit(device)
 
-    assert sm.can_execute_encoder(encoder) is True
-    assert sm.get_encoder_circuit_state(encoder) == CircuitState.CLOSED
+    assert sm.can_execute_device(device) is True
+    assert sm.get_device_circuit_state(device) == CircuitState.CLOSED
 
     for _ in range(3):
-        sm.record_encoder_failure(encoder, reason="simulated driver crash")
+        sm.record_device_failure(device, reason="simulated driver crash")
 
-    assert sm.get_encoder_circuit_state(encoder) == CircuitState.OPEN
-    assert sm.can_execute_encoder(encoder) is False
+    assert sm.get_device_circuit_state(device) == CircuitState.OPEN
+    assert sm.can_execute_device(device) is False
 
-    sm.reset_encoder_circuit(encoder)
-    assert sm.get_encoder_circuit_state(encoder) == CircuitState.CLOSED
-    assert sm.can_execute_encoder(encoder) is True
+    sm.reset_device_circuit(device)
+    assert sm.get_device_circuit_state(device) == CircuitState.CLOSED
+    assert sm.can_execute_device(device) is True
 
 
 @pytest.mark.asyncio
@@ -95,32 +95,32 @@ async def test_system_manager_lease_context_manager() -> None:
     sm = get_system_manager()
     job_id = "job_test_cm"
 
-    initial_active = sm.get_active_count("encode")
+    initial_active = sm.get_active_count("compute")
 
-    async with sm.lease("encode", job_id, timeout=5.0) as lease:
+    async with sm.lease("compute", job_id, timeout=5.0) as lease:
         assert lease.job_id == job_id
-        assert lease.workload_type == "encode"
+        assert lease.workload_type == "compute"
         assert lease.is_active is True
-        assert sm.get_active_count("encode") == initial_active + 1
+        assert sm.get_active_count("compute") == initial_active + 1
 
-    assert sm.get_active_count("encode") == initial_active
+    assert sm.get_active_count("compute") == initial_active
 
 
 def test_system_manager_sync_permit_acquisition() -> None:
     sm = get_system_manager()
     job_id = "job_test_sync"
 
-    lease = sm.acquire_permit_sync("download", job_id, timeout=5.0)
+    lease = sm.acquire_permit_sync("io", job_id, timeout=5.0)
     try:
         assert lease.job_id == job_id
-        assert sm.get_active_count("download") >= 1
+        assert sm.get_active_count("io") >= 1
     finally:
         sm.release_permit(lease)
 
 
 def test_system_manager_reap_expired_leases() -> None:
     sm = get_system_manager()
-    lease = sm.lease_tracker.create_lease("encode", "job_exp", ttl=0.01)
+    lease = sm.lease_tracker.create_lease("compute", "job_exp", ttl=0.01)
     time.sleep(0.02)
     reaped = sm.reap_expired_leases()
     assert reaped >= 1
@@ -129,19 +129,19 @@ def test_system_manager_reap_expired_leases() -> None:
 def test_system_manager_thread_budget() -> None:
     sm = get_system_manager()
 
-    decision_encode = sm.calculate_thread_budget("encode")
-    assert decision_encode.allocated_threads >= 1
-    assert decision_encode.logical_cores >= 1
+    decision_compute = sm.calculate_thread_budget("compute")
+    assert decision_compute.allocated_threads >= 1
+    assert decision_compute.logical_cores >= 1
 
-    args_encode = sm.get_thread_args("encode")
-    assert args_encode[0] == "-threads"
-    assert int(args_encode[1]) >= 1
+    args_compute = sm.get_thread_args("compute")
+    assert args_compute[0] == "-threads"
+    assert int(args_compute[1]) >= 1
 
-    decision_audio = sm.calculate_thread_budget("audio")
-    assert decision_audio.allocated_threads <= 2
+    decision_bg = sm.calculate_thread_budget("background")
+    assert decision_bg.allocated_threads <= 2
 
-    decision_probe = sm.calculate_thread_budget("probe")
-    assert decision_probe.allocated_threads <= 2
+    decision_light = sm.calculate_thread_budget("light")
+    assert decision_light.allocated_threads <= 4
 
 
 @pytest.mark.asyncio
@@ -180,24 +180,24 @@ async def test_system_manager_dynamic_workload_lifecycle() -> None:
 @pytest.mark.asyncio
 async def test_system_manager_user_tier_permit_allocation() -> None:
     sm = get_system_manager()
-    guest_permit = await sm.acquire_resource_permit("download", "job_guest", user_tier=UserTier.GUEST, timeout=5.0)
+    guest_permit = await sm.acquire_resource_permit("io", "job_guest", user_tier=UserTier.GUEST, timeout=5.0)
     assert guest_permit.user_tier == UserTier.GUEST
     assert guest_permit.allocated_threads >= 1
     assert guest_permit.allocated_memory_mb == 256
     assert guest_permit.gpu_enabled is False
-    assert sm.get_active_count("download") == 1
+    assert sm.get_active_count("io") == 1
 
-    registered_permit = await sm.acquire_resource_permit("download", "job_reg", user_tier=UserTier.REGISTERED, timeout=5.0)
+    registered_permit = await sm.acquire_resource_permit("io", "job_reg", user_tier=UserTier.REGISTERED, timeout=5.0)
     assert registered_permit.user_tier == UserTier.REGISTERED
     assert registered_permit.allocated_threads >= guest_permit.allocated_threads
     assert registered_permit.allocated_memory_mb == 512
-    assert sm.get_active_count("download") == 2
+    assert sm.get_active_count("io") == 2
 
     sm.release_resource_permit(guest_permit)
     sm.release_resource_permit(registered_permit)
     assert guest_permit.released is True
     assert registered_permit.released is True
-    assert sm.get_active_count("download") == 0
+    assert sm.get_active_count("io") == 0
 
 
 @pytest.mark.asyncio
@@ -208,16 +208,16 @@ async def test_system_manager_start_async_banner_status_and_config_reload() -> N
         assert snap.cpu.logical_cores >= 1
         status = await sm.get_status_snapshot_async(force_refresh=False)
         assert status.budget.usable_cpu_threads >= 1
-        assert "encode" in status.workload_capacities
+        assert "compute" in status.workload_capacities
 
         log_path = f"{Settings.LOG_DIR}/system.log"
         log_text = read_text(log_path)
         for marker in ("system.startup.cpu", "system.startup.ram", "system.startup.gpu", "system.startup.policy"):
             assert marker in log_text
 
-        sm.record_encoder_failure("test_enc", "err")
+        sm.record_device_failure("test_dev", "err")
         sm.reset_all_circuits()
-        assert sm.get_encoder_circuit_state("test_enc") == CircuitState.CLOSED
+        assert sm.get_device_circuit_state("test_dev") == CircuitState.CLOSED
 
         rel_cfg = f"tmp/test_tmp/sys_mgr_cfg_{os.getpid()}_{uuid.uuid4().hex[:6]}.env"
         orig_cfg = Settings.SYSTEM_CONFIG_FILE
@@ -239,9 +239,9 @@ async def test_system_manager_start_async_banner_status_and_config_reload() -> N
                 os.environ["SYSTEM_MAX_CPU_USAGE_PERCENT"] = orig_env
             delete(rel_cfg)
 
-        sm.reserve_workload_slot("egress")
-        assert sm.get_active_count("egress") == 1
-        sm.release_workload_slot("egress")
-        assert sm.get_active_count("egress") == 0
+        sm.reserve_workload_slot("network")
+        assert sm.get_active_count("network") == 1
+        sm.release_workload_slot("network")
+        assert sm.get_active_count("network") == 0
     finally:
         await sm.stop_async()

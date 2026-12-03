@@ -3,7 +3,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import threading
 import time
-from typing import AsyncGenerator, Optional
+from typing import AsyncGenerator, Callable, Optional
 from src.config import EnvChanges, Settings, get_env_reloader, setup_logger
 from .schema import (
     CircuitState,
@@ -225,23 +225,23 @@ class SystemManager:
             used_mb = used_b // (1024 * 1024)
             total_mb = gpu.total_vram_bytes // (1024 * 1024)
             free_mb = gpu.free_vram_bytes // (1024 * 1024)
-            if gpu.nvenc_verified:
+            if gpu.accelerator_verified:
                 util = primary.gpu_util_percent if primary is not None else 0.0
                 temp = primary.temperature_c if primary is not None else 0
-                encoders_str = ",".join(gpu.nvenc_encoders) if gpu.nvenc_encoders else "none"
+                caps_str = ",".join(gpu.capabilities) if gpu.capabilities else "none"
                 logger.info(
                     f"system.startup.gpu backend={gpu.backend.value} count={gpu.device_count} dev={gpu.device_id} "
                     f"name=\"{gpu.name}\" cc={gpu.compute_capability} driver={gpu.driver_version} "
                     f"vram={used_mb}/{total_mb}MB free={free_mb}MB util={util:.0f}% temp={temp}C "
-                    f"nvenc=ready encoders={encoders_str} max_sessions={budget.max_gpu_sessions} "
+                    f"accelerator=ready capabilities={caps_str} max_sessions={budget.max_gpu_sessions} "
                     f"vram_budget={budget.usable_vram_mb}MB health={gpu_health.value}"
                 )
             else:
-                reason = gpu.nvenc_failure_reason or gpu_reason
+                reason = gpu.verification_failure_reason or gpu_reason
                 logger.warning(
                     f"system.startup.gpu backend={gpu.backend.value} count={gpu.device_count} dev={gpu.device_id} "
                     f"name=\"{gpu.name}\" cc={gpu.compute_capability} driver={gpu.driver_version} "
-                    f"vram={used_mb}/{total_mb}MB free={free_mb}MB nvenc=FAILED reason=\"{reason}\" fallback=cpu_only"
+                    f"vram={used_mb}/{total_mb}MB free={free_mb}MB accelerator=FAILED reason=\"{reason}\" fallback=cpu_only"
                 )
             return
         if gpu is not None and gpu.vaapi_available:
@@ -417,10 +417,16 @@ class SystemManager:
     def get_gpu_health(
         self,
         snapshot: Optional[HardwareTelemetrySnapshot] = None,
-        encoder: str = "h264_nvenc",
+        device: str = "gpu",
     ) -> tuple[GpuHealthState, str]:
         snap = snapshot if snapshot is not None else self.get_snapshot()
-        return self.profiler.evaluate_gpu_health(snap, self.circuit_breaker, encoder)
+        return self.profiler.evaluate_gpu_health(snap, self.circuit_breaker, device)
+
+    def set_gpu_capability_probe(
+        self,
+        probe_fn: Optional[Callable[[], tuple[bool, list[str], Optional[str]]]],
+    ) -> None:
+        self.probe.gpu_detector.set_capability_probe(probe_fn)
 
     def get_budget(self, snapshot: Optional[HardwareTelemetrySnapshot] = None) -> SystemResourceBudget:
         snap = snapshot if snapshot is not None else self.get_snapshot()
@@ -441,7 +447,7 @@ class SystemManager:
             budget=budget,
             ledger=ledger,
             workload_capacities=self.allocator.get_all_capacities(level),
-            encoder_circuits=self.circuit_breaker.list_states(),
+            device_circuits=self.circuit_breaker.list_states(),
             active_limits={
                 "SYSTEM_MAX_CPU_USAGE_PERCENT": Settings.SYSTEM_MAX_CPU_USAGE_PERCENT,
                 "SYSTEM_RESERVED_CPU_CORES": Settings.SYSTEM_RESERVED_CPU_CORES,
@@ -452,7 +458,7 @@ class SystemManager:
                 "SYSTEM_GPU_MIN_FREE_VRAM_MB": Settings.SYSTEM_GPU_MIN_FREE_VRAM_MB,
                 "SYSTEM_GPU_MAX_TEMP_C": Settings.SYSTEM_GPU_MAX_TEMP_C,
                 "SYSTEM_GPU_MAX_UTIL_PERCENT": Settings.SYSTEM_GPU_MAX_UTIL_PERCENT,
-                "SYSTEM_GPU_MAX_NVENC_SESSIONS": Settings.SYSTEM_GPU_MAX_NVENC_SESSIONS,
+                "SYSTEM_GPU_MAX_SESSIONS": Settings.SYSTEM_GPU_MAX_SESSIONS,
                 "SYSTEM_GPU_ALLOWED_TIERS": Settings.SYSTEM_GPU_ALLOWED_TIERS,
             },
         )
@@ -464,24 +470,24 @@ class SystemManager:
         snapshot = await self.get_snapshot_async(force_refresh=force_refresh)
         return self._build_status_snapshot(snapshot)
 
-    def can_execute_encoder(self, encoder: str) -> bool:
-        return self.circuit_breaker.can_execute(encoder)
+    def can_execute_device(self, device: str) -> bool:
+        return self.circuit_breaker.can_execute(device)
 
-    def record_encoder_success(self, encoder: str) -> None:
-        self.circuit_breaker.record_success(encoder)
+    def record_device_success(self, device: str) -> None:
+        self.circuit_breaker.record_success(device)
 
-    def record_encoder_failure(self, encoder: str, reason: str = "") -> None:
-        self.circuit_breaker.record_failure(encoder, reason=reason)
+    def record_device_failure(self, device: str, reason: str = "") -> None:
+        self.circuit_breaker.record_failure(device, reason=reason)
 
-    def notify_hardware_anomaly(self, encoder: str, reason: str) -> None:
-        logger.warning(f"system.hardware.anomaly encoder={encoder} reason=\"{reason}\"")
-        self.record_encoder_failure(encoder, reason=reason)
+    def notify_hardware_anomaly(self, device: str, reason: str) -> None:
+        logger.warning(f"system.hardware.anomaly device={device} reason=\"{reason}\"")
+        self.record_device_failure(device, reason=reason)
 
-    def get_encoder_circuit_state(self, encoder: str) -> CircuitState:
-        return self.circuit_breaker.get_state(encoder)
+    def get_device_circuit_state(self, device: str) -> CircuitState:
+        return self.circuit_breaker.get_state(device)
 
-    def reset_encoder_circuit(self, encoder: str) -> None:
-        self.circuit_breaker.reset(encoder)
+    def reset_device_circuit(self, device: str) -> None:
+        self.circuit_breaker.reset(device)
 
     def reset_all_circuits(self) -> None:
         self.circuit_breaker.reset_all()
@@ -510,8 +516,8 @@ class SystemManager:
         lease.metadata[key] = value
         return True
 
-    def get_optimal_encode_concurrency(self) -> int:
-        return self.governor.get_optimal_encode_concurrency()
+    def get_optimal_concurrency(self) -> int:
+        return self.governor.get_optimal_concurrency()
 
     async def acquire_permit(
         self,
@@ -552,7 +558,7 @@ class SystemManager:
             ledger=ledger,
             unmaterialized_vram_mb=0,
             slot_capacity=slot_capacity,
-            encoder_available=not self.circuit_breaker.is_tripped("h264_nvenc"),
+            device_available=not self.circuit_breaker.is_tripped("gpu"),
         )
         if decision is None:
             return ResourcePermit(
@@ -564,7 +570,7 @@ class SystemManager:
                 allocated_memory_mb=min(self.budget_calculator.tier_ram_mb(user_tier), profile.min_ram_mb),
                 gpu_enabled=False,
                 hwaccel="cpu",
-                preferred_encoder="libx264",
+                compute_backend="cpu",
                 lease=lease,
             )
         return ResourcePermit(
@@ -577,7 +583,7 @@ class SystemManager:
             gpu_enabled=decision.gpu_enabled,
             gpu_device_id=decision.gpu_device_id,
             hwaccel=decision.hwaccel,
-            preferred_encoder=decision.preferred_encoder,
+            compute_backend=decision.compute_backend,
             allocated_vram_mb=decision.allocated_vram_mb,
             gpu_downgrade_reason=decision.gpu_downgrade_reason,
             lease=lease,
@@ -653,7 +659,7 @@ class SystemManager:
 
     def calculate_thread_budget(
         self,
-        workload: str = "encode",
+        workload: str = "compute",
         logical_cores: Optional[int] = None,
         max_threads_cap: int = 16,
         hw_accel: bool = False,
@@ -666,7 +672,7 @@ class SystemManager:
         active = max(1, self.get_active_count(workload_norm))
         profile = self.allocator.get_profile(workload_norm)
         if hw_accel:
-            allocated = min(Settings.SYSTEM_GPU_ENCODE_CPU_THREADS, profile.max_thread_cap, max_threads_cap, effective_cores)
+            allocated = min(Settings.SYSTEM_GPU_CPU_THREADS, profile.max_thread_cap, max_threads_cap, effective_cores)
         else:
             slot_budget = max(1, effective_cores // active)
             profile_threads = profile.calculate_threads(effective_cores, level)

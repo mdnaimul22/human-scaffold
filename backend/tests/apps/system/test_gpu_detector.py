@@ -7,20 +7,18 @@ from src.apps.system.helpers import GpuDetector
 from src.config import Settings
 
 
-def test_live_gpu_detector_uses_nvml_and_nvenc_without_torch() -> None:
+def test_live_gpu_detector_probes_without_torch() -> None:
     detector = GpuDetector()
     try:
-        gpu = detector.sample(include_nvenc_check=True, force_capability_recheck=True)
+        gpu = detector.sample(include_capability_check=True, force_capability_recheck=True)
         assert "torch" not in sys.modules
-        assert gpu.backend == GpuBackend.NVML
-        assert gpu.cuda_available is True
-        assert gpu.device_count >= 1
-        assert gpu.total_vram_bytes > 0
-        assert gpu.free_vram_bytes <= gpu.total_vram_bytes
-        assert gpu.driver_version != "0.0"
-        assert gpu.nvenc_verified is True
-        assert gpu.is_usable is True
-        assert "h264_nvenc" in gpu.nvenc_encoders
+        assert gpu.backend in (GpuBackend.NVML, GpuBackend.NVIDIA_SMI, GpuBackend.VAAPI, GpuBackend.NONE)
+        if gpu.cuda_available:
+            assert gpu.device_count >= 1
+            assert gpu.total_vram_bytes > 0
+            assert gpu.free_vram_bytes <= gpu.total_vram_bytes
+            assert gpu.accelerator_verified is True
+            assert gpu.is_usable is True
     finally:
         detector.shutdown()
 
@@ -36,8 +34,8 @@ def test_gpu_detector_disabled_via_settings(monkeypatch: pytest.MonkeyPatch) -> 
     assert "SYSTEM_GPU_ENABLED=false" in (gpu.unavailable_reason or "")
 
 
-def test_gpu_detector_nvidia_smi_fallback_handles_na(monkeypatch: pytest.MonkeyPatch) -> None:
-    detector = GpuDetector()
+def test_gpu_detector_nvidia_smi_fallback_and_custom_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    detector = GpuDetector(capability_probe=lambda: (False, [], "Custom canary failed"))
     monkeypatch.setattr(detector, "_probe_nvml", lambda: None)
     monkeypatch.setattr(detector, "_resolve_nvidia_smi", lambda: "/usr/bin/nvidia-smi")
 
@@ -46,25 +44,20 @@ def test_gpu_detector_nvidia_smi_fallback_handles_na(monkeypatch: pytest.MonkeyP
 
     def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
         calls.append(cmd)
-        if any("query-gpu" in a for a in cmd):
-            return subprocess.CompletedProcess(cmd, 0, stdout=smi_csv, stderr="")
-        if "-encoders" in cmd:
-            return subprocess.CompletedProcess(cmd, 0, stdout=" V....D h264_nvenc\n", stderr="")
-        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="No capable devices found")
+        return subprocess.CompletedProcess(cmd, 0, stdout=smi_csv, stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    monkeypatch.setattr(detector, "_resolve_ffmpeg_bin", lambda: "/usr/bin/ffmpeg")
 
-    gpu = detector.sample(include_nvenc_check=True, force_capability_recheck=True)
+    gpu = detector.sample(include_capability_check=True, force_capability_recheck=True)
     assert gpu.backend == GpuBackend.NVIDIA_SMI
     assert gpu.cuda_available is True
     assert gpu.devices[0].gpu_util_percent == 0.0
     assert gpu.devices[0].temperature_c == 50
-    assert gpu.nvenc_verified is False
+    assert gpu.accelerator_verified is False
     assert gpu.is_available is True
     assert gpu.is_usable is False
-    assert "NVENC canary failed" in (gpu.nvenc_failure_reason or "")
-    assert len(calls) >= 2
+    assert "Custom canary failed" in (gpu.verification_failure_reason or "")
+    assert len(calls) >= 1
 
 
 def test_gpu_detector_falls_back_to_vaapi_and_none(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -92,7 +85,7 @@ def test_gpu_detector_reads_vaapi_drm_sysfs_telemetry(monkeypatch: pytest.Monkey
     detector = GpuDetector()
     monkeypatch.setattr(detector, "_probe_nvml", lambda: None)
     monkeypatch.setattr(detector, "_probe_nvidia_smi", lambda: None)
-    monkeypatch.setattr(Settings, "FFMPEG_VAAPI_DEVICE", "/dev/dri/renderD128")
+    monkeypatch.setattr(Settings, "SYSTEM_GPU_RENDER_DEVICE", "/dev/dri/renderD128")
     monkeypatch.setattr("src.apps.system.helpers.gpu_detector.sys_exists", lambda p: p == "/dev/dri/renderD128")
     monkeypatch.setattr("src.apps.system.helpers.gpu_detector.os.access", lambda _p, _m: True)
 

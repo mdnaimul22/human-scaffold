@@ -10,17 +10,17 @@ logger = setup_logger(Settings.LOG_DIR / "system.log", name="apps.system.allocat
 class ResourceAllocator:
     def __init__(
         self,
-        max_encode_slots: Optional[int] = None,
-        max_download_slots: Optional[int] = None,
-        max_direct_slots: Optional[int] = None,
+        max_compute_slots: Optional[int] = None,
+        max_io_slots: Optional[int] = None,
+        max_light_slots: Optional[int] = None,
         profiles: Optional[dict[str, WorkloadProfile]] = None,
     ) -> None:
         self._lock = threading.Lock()
         self._profiles: dict[str, WorkloadProfile] = {}
         self._active_counts: dict[str, int] = {}
-        self._explicit_encode_slots = max_encode_slots
-        self._explicit_download_slots = max_download_slots
-        self._explicit_direct_slots = max_direct_slots
+        self._explicit_compute_slots = max_compute_slots
+        self._explicit_io_slots = max_io_slots
+        self._explicit_light_slots = max_light_slots
         self._default_profile = WorkloadProfile(name="default", base_slots=1)
         self._seed_default_profiles()
         if profiles is not None:
@@ -28,32 +28,32 @@ class ResourceAllocator:
                 self.register_profile(p)
 
     def _build_default_profiles(self) -> list[WorkloadProfile]:
-        encode_slots = (
-            self._explicit_encode_slots
-            if self._explicit_encode_slots is not None
-            else Settings.MAX_CONCURRENT_ENCODES
+        compute_slots = (
+            self._explicit_compute_slots
+            if self._explicit_compute_slots is not None
+            else Settings.MAX_CONCURRENT_COMPUTE
         )
-        download_slots = (
-            self._explicit_download_slots
-            if self._explicit_download_slots is not None
-            else Settings.MAX_CONCURRENT_DOWNLOADS
+        io_slots = (
+            self._explicit_io_slots
+            if self._explicit_io_slots is not None
+            else Settings.MAX_CONCURRENT_IO
         )
-        direct_slots = (
-            self._explicit_direct_slots
-            if self._explicit_direct_slots is not None
-            else Settings.MAX_CONCURRENT_LIGHT_ENCODES
+        light_slots = (
+            self._explicit_light_slots
+            if self._explicit_light_slots is not None
+            else Settings.MAX_CONCURRENT_LIGHT
         )
         return [
             WorkloadProfile(
-                name=WorkloadType.ENCODE.value,
+                name=WorkloadType.COMPUTE.value,
                 token_type=TokenType.HYBRID.value,
-                base_slots=encode_slots,
-                max_thread_cap=Settings.SYSTEM_ENCODE_MAX_THREADS,
+                base_slots=compute_slots,
+                max_thread_cap=Settings.SYSTEM_COMPUTE_MAX_THREADS,
                 min_threads=1,
                 min_ram_mb=256,
                 max_ram_mb=2048,
                 gpu_capable=True,
-                vram_reserve_mb=Settings.SYSTEM_GPU_ENCODE_VRAM_MB,
+                vram_reserve_mb=Settings.SYSTEM_GPU_SESSION_VRAM_MB,
                 degradation_matrix={
                     LoadLevel.NORMAL: 1.0,
                     LoadLevel.ELEVATED: 0.75,
@@ -62,26 +62,9 @@ class ResourceAllocator:
                 },
             ),
             WorkloadProfile(
-                name="video",
-                token_type=TokenType.HYBRID.value,
-                base_slots=encode_slots,
-                max_thread_cap=Settings.SYSTEM_ENCODE_MAX_THREADS,
-                min_threads=1,
-                min_ram_mb=256,
-                max_ram_mb=2048,
-                gpu_capable=True,
-                vram_reserve_mb=Settings.SYSTEM_GPU_ENCODE_VRAM_MB,
-                degradation_matrix={
-                    LoadLevel.NORMAL: 1.0,
-                    LoadLevel.ELEVATED: 0.75,
-                    LoadLevel.CRITICAL: 0.25,
-                    LoadLevel.EMERGENCY: 0.25,
-                },
-            ),
-            WorkloadProfile(
-                name=WorkloadType.DOWNLOAD.value,
+                name=WorkloadType.IO.value,
                 token_type=TokenType.NETWORK.value,
-                base_slots=download_slots,
+                base_slots=io_slots,
                 max_thread_cap=4,
                 min_threads=1,
                 min_ram_mb=128,
@@ -94,9 +77,9 @@ class ResourceAllocator:
                 },
             ),
             WorkloadProfile(
-                name=WorkloadType.EGRESS.value,
+                name=WorkloadType.NETWORK.value,
                 token_type=TokenType.NETWORK.value,
-                base_slots=max(2, download_slots * 2),
+                base_slots=max(2, io_slots * 2),
                 max_thread_cap=1,
                 min_threads=1,
                 min_ram_mb=64,
@@ -109,37 +92,22 @@ class ResourceAllocator:
                 },
             ),
             WorkloadProfile(
-                name=WorkloadType.DIRECT.value,
+                name=WorkloadType.LIGHT.value,
                 token_type=TokenType.CPU.value,
-                base_slots=direct_slots,
+                base_slots=light_slots,
                 max_thread_cap=4,
                 min_threads=1,
                 min_ram_mb=128,
                 max_ram_mb=512,
             ),
             WorkloadProfile(
-                name=WorkloadType.PROBE.value,
+                name=WorkloadType.BACKGROUND.value,
                 token_type=TokenType.CPU.value,
-                base_slots=max(2, Settings.MAX_CONCURRENT_ANALYSIS),
+                base_slots=max(2, Settings.MAX_CONCURRENT_BACKGROUND),
                 max_thread_cap=2,
                 min_threads=1,
                 min_ram_mb=64,
                 max_ram_mb=256,
-                degradation_matrix={
-                    LoadLevel.NORMAL: 1.0,
-                    LoadLevel.ELEVATED: 0.75,
-                    LoadLevel.CRITICAL: 0.5,
-                    LoadLevel.EMERGENCY: 0.25,
-                },
-            ),
-            WorkloadProfile(
-                name=WorkloadType.AUDIO.value,
-                token_type=TokenType.CPU.value,
-                base_slots=Settings.SYSTEM_MAX_AUDIO_SLOTS,
-                max_thread_cap=2,
-                min_threads=1,
-                min_ram_mb=128,
-                max_ram_mb=512,
                 degradation_matrix={
                     LoadLevel.NORMAL: 1.0,
                     LoadLevel.ELEVATED: 0.75,
@@ -166,15 +134,15 @@ class ResourceAllocator:
                 },
             ),
             WorkloadProfile(
-                name=WorkloadType.RENDER.value,
+                name=WorkloadType.GPU.value,
                 token_type=TokenType.HYBRID.value,
-                base_slots=Settings.SYSTEM_MAX_RENDER_SLOTS,
-                max_thread_cap=Settings.SYSTEM_RENDER_MAX_THREADS,
+                base_slots=Settings.SYSTEM_MAX_GPU_SLOTS,
+                max_thread_cap=Settings.SYSTEM_GPU_MAX_THREADS,
                 min_threads=1,
                 min_ram_mb=256,
                 max_ram_mb=2048,
                 gpu_capable=True,
-                vram_reserve_mb=Settings.SYSTEM_GPU_ENCODE_VRAM_MB,
+                vram_reserve_mb=Settings.SYSTEM_GPU_SESSION_VRAM_MB,
                 degradation_matrix={
                     LoadLevel.NORMAL: 1.0,
                     LoadLevel.ELEVATED: 0.5,

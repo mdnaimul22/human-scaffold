@@ -5,19 +5,20 @@ import re
 import shutil
 import subprocess
 import threading
-from typing import Optional
+from typing import Callable, Optional
 from src.config import (
-    Settings, get_abs_path, is_file, setup_logger,
+    Settings, setup_logger,
     sys_exists, sys_is_dir, sys_is_file, sys_list_dir, sys_read_text,
 )
-from src.helpers import get_ffmpeg_process_env
+from src.helpers import build_subprocess_env
 from ..schema import GpuBackend, GpuDeviceTelemetry, GpuTelemetry
 
 logger = setup_logger(Settings.LOG_DIR / "system.log", name="apps.system.gpu_detector")
+CapabilityProbe = Callable[[], tuple[bool, list[str], Optional[str]]]
+
 _DRIVER_RE = re.compile(r"[0-9]+(?:\.[0-9]+)*")
 _CC_RE = re.compile(r"^\d+\.\d+$")
 _DRM_CARD_RE = re.compile(r"card\d+")
-_NVENC_CANDIDATES: tuple[str, ...] = ("h264_nvenc", "hevc_nvenc", "av1_nvenc")
 _PCI_GPU_TAGS: tuple[str, ...] = ("VGA compatible controller:", "3D controller:", "Display controller:")
 _SMI_FIELDS = "index,uuid,name,driver_version,memory.total,memory.used,memory.free,utilization.gpu,utilization.memory,temperature.gpu,compute_cap"
 _DRM_VENDOR_NAMES: dict[str, str] = {
@@ -36,8 +37,8 @@ def _read_sysfs_text(path: str) -> str:
         return ""
 
 
-def _find_drm_device_dir(vaapi_dev: str) -> str:
-    dev_name = vaapi_dev.rstrip("/").rsplit("/", 1)[-1]
+def _find_drm_device_dir(render_dev: str) -> str:
+    dev_name = render_dev.rstrip("/").rsplit("/", 1)[-1]
     direct = f"/sys/class/drm/{dev_name}/device"
     if sys_is_dir(direct):
         return direct
@@ -87,8 +88,8 @@ def _read_drm_temp_c(sys_dev_dir: str) -> int:
     return 0
 
 
-def _read_drm_gpu_info(vaapi_dev: str) -> tuple[str, str, int, int, float, int]:
-    sys_dev_dir = _find_drm_device_dir(vaapi_dev)
+def _read_drm_gpu_info(render_dev: str) -> tuple[str, str, int, int, float, int]:
+    sys_dev_dir = _find_drm_device_dir(render_dev)
     if not sys_dev_dir:
         return "VA-API GPU", "0.0", 0, 0, 0.0, 0
     vendor_id = _read_sysfs_text(f"{sys_dev_dir}/vendor").lower()
@@ -138,16 +139,22 @@ def _parse_float_field(raw: str, default: float = 0.0) -> float:
 
 
 class GpuDetector:
-    def __init__(self) -> None:
+    def __init__(self, capability_probe: Optional[CapabilityProbe] = None) -> None:
         self._nvml_lock = threading.Lock()
         self._nvml_initialized: bool = False
         self._nvml_failed: bool = False
-        self._nvenc_lock = threading.Lock()
-        self._nvenc_checked: bool = False
-        self._nvenc_verified: bool = False
-        self._nvenc_encoders: list[str] = []
-        self._nvenc_failure_reason: Optional[str] = None
+        self._cap_lock = threading.Lock()
+        self._cap_probe: Optional[CapabilityProbe] = capability_probe
+        self._cap_checked: bool = False
+        self._cap_verified: bool = True
+        self._capabilities: list[str] = ["cuda"]
+        self._cap_failure_reason: Optional[str] = None
         self._warned_nvml_fallback: bool = False
+
+    def set_capability_probe(self, probe: Optional[CapabilityProbe]) -> None:
+        with self._cap_lock:
+            self._cap_probe = probe
+            self._cap_checked = False
 
     def _preload_nvml_libs(self) -> None:
         for raw_dir in Settings.SYSTEM_GPU_LIB_DIRS.split(","):
@@ -252,7 +259,7 @@ class GpuDetector:
             mem_util_percent=mem_util,
             temperature_c=temp_c,
             encoder_util_percent=enc_util,
-            active_nvenc_sessions=active_sessions,
+            active_sessions=active_sessions,
         )
 
     def _probe_nvml(self) -> Optional[GpuTelemetry]:
@@ -304,7 +311,7 @@ class GpuDetector:
                 [smi_bin, f"--query-gpu={_SMI_FIELDS}", "--format=csv,noheader,nounits"],
                 capture_output=True,
                 text=True,
-                env=get_ffmpeg_process_env(),
+                env=build_subprocess_env(include_gpu_libs=True),
                 timeout=Settings.SYSTEM_GPU_PROBE_TIMEOUT_SEC,
             )
             if proc.returncode != 0 or not proc.stdout.strip():
@@ -360,17 +367,17 @@ class GpuDetector:
             return None
 
     def _probe_vaapi(self) -> GpuTelemetry:
-        vaapi_dev = Settings.FFMPEG_VAAPI_DEVICE.strip()
-        vaapi_ok = bool(vaapi_dev and sys_exists(vaapi_dev) and os.access(vaapi_dev, os.R_OK | os.W_OK))
+        render_dev = Settings.SYSTEM_GPU_RENDER_DEVICE.strip()
+        vaapi_ok = bool(render_dev and sys_exists(render_dev) and os.access(render_dev, os.R_OK | os.W_OK))
         if not vaapi_ok:
             return GpuTelemetry(
                 backend=GpuBackend.NONE,
                 cuda_available=False,
                 device_count=0,
                 vaapi_available=False,
-                unavailable_reason="No NVIDIA GPU or accessible VAAPI render node detected",
+                unavailable_reason="No NVIDIA GPU or accessible render node detected",
             )
-        gpu_name, driver_ver, total_b, used_b, busy_pct, temp_c = _read_drm_gpu_info(vaapi_dev)
+        gpu_name, driver_ver, total_b, used_b, busy_pct, temp_c = _read_drm_gpu_info(render_dev)
         free_b = max(0, total_b - used_b)
         mem_util = round((used_b / total_b) * 100.0, 2) if total_b > 0 else 0.0
         device = GpuDeviceTelemetry(
@@ -400,75 +407,31 @@ class GpuDetector:
             unavailable_reason=None,
         )
 
-    def _resolve_ffmpeg_bin(self) -> Optional[str]:
-        managed = get_abs_path(f"{Settings.FFMPEG_BIN_DIR}/ffmpeg")
-        if is_file(managed) and os.access(managed, os.X_OK):
-            return managed
-        return shutil.which("ffmpeg")
-
-    def probe_nvenc_capabilities(self, force: bool = False) -> tuple[bool, list[str], Optional[str]]:
-        with self._nvenc_lock:
-            if self._nvenc_checked and not force:
-                return self._nvenc_verified, list(self._nvenc_encoders), self._nvenc_failure_reason
-            ffmpeg_bin = self._resolve_ffmpeg_bin()
-            if not ffmpeg_bin:
-                self._nvenc_checked = True
-                self._nvenc_verified = False
-                self._nvenc_encoders = []
-                self._nvenc_failure_reason = "FFmpeg binary unavailable for NVENC canary"
-                return False, [], self._nvenc_failure_reason
-
-            env = get_ffmpeg_process_env()
-            timeout = Settings.SYSTEM_GPU_CANARY_TIMEOUT_SEC
+    def probe_capabilities(self, force: bool = False) -> tuple[bool, list[str], Optional[str]]:
+        with self._cap_lock:
+            if self._cap_checked and not force:
+                return self._cap_verified, list(self._capabilities), self._cap_failure_reason
+            if self._cap_probe is None:
+                self._cap_checked = True
+                self._cap_verified = True
+                self._capabilities = ["cuda"]
+                self._cap_failure_reason = None
+                return True, ["cuda"], None
             try:
-                enc_proc = subprocess.run(
-                    [ffmpeg_bin, "-hide_banner", "-encoders"],
-                    capture_output=True,
-                    text=True,
-                    env=env,
-                    timeout=timeout,
-                )
-                enc_out = enc_proc.stdout
-                found_encoders = [name for name in _NVENC_CANDIDATES if re.search(rf"\b{name}\b", enc_out)]
-                if "h264_nvenc" not in found_encoders:
-                    self._nvenc_checked = True
-                    self._nvenc_verified = False
-                    self._nvenc_encoders = found_encoders
-                    self._nvenc_failure_reason = "FFmpeg build lacks h264_nvenc encoder"
-                    return False, list(found_encoders), self._nvenc_failure_reason
+                verified, caps, reason = self._cap_probe()
+                self._cap_checked = True
+                self._cap_verified = bool(verified)
+                self._capabilities = list(caps)
+                self._cap_failure_reason = reason
+                return self._cap_verified, list(self._capabilities), self._cap_failure_reason
+            except Exception as exc:
+                self._cap_checked = True
+                self._cap_verified = False
+                self._capabilities = []
+                self._cap_failure_reason = f"Accelerator capability probe error: {exc}"
+                return False, [], self._cap_failure_reason
 
-                canary_proc = subprocess.run(
-                    [
-                        ffmpeg_bin, "-hide_banner", "-loglevel", "error",
-                        "-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.04",
-                        "-frames:v", "1", "-c:v", "h264_nvenc", "-f", "null", "-",
-                    ],
-                    capture_output=True,
-                    text=True,
-                    env=env,
-                    timeout=timeout,
-                )
-                if canary_proc.returncode != 0:
-                    err_msg = (canary_proc.stderr or canary_proc.stdout).strip()[:240] or f"exit={canary_proc.returncode}"
-                    self._nvenc_checked = True
-                    self._nvenc_verified = False
-                    self._nvenc_encoders = found_encoders
-                    self._nvenc_failure_reason = f"NVENC canary failed: {err_msg}"
-                    return False, list(found_encoders), self._nvenc_failure_reason
-
-                self._nvenc_checked = True
-                self._nvenc_verified = True
-                self._nvenc_encoders = found_encoders
-                self._nvenc_failure_reason = None
-                return True, list(found_encoders), None
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                self._nvenc_checked = True
-                self._nvenc_verified = False
-                self._nvenc_encoders = []
-                self._nvenc_failure_reason = f"NVENC canary error: {exc}"
-                return False, [], self._nvenc_failure_reason
-
-    def sample(self, include_nvenc_check: bool = True, force_capability_recheck: bool = False) -> GpuTelemetry:
+    def sample(self, include_capability_check: bool = True, force_capability_recheck: bool = False) -> GpuTelemetry:
         if not Settings.SYSTEM_GPU_ENABLED:
             return GpuTelemetry(
                 backend=GpuBackend.NONE,
@@ -479,11 +442,11 @@ class GpuDetector:
         gpu = self._probe_nvml() or self._probe_nvidia_smi()
         if gpu is None:
             return self._probe_vaapi()
-        if include_nvenc_check:
-            verified, encoders, reason = self.probe_nvenc_capabilities(force=force_capability_recheck)
-            gpu.nvenc_verified = verified
-            gpu.nvenc_encoders = encoders
-            gpu.nvenc_failure_reason = reason
+        if include_capability_check:
+            verified, caps, reason = self.probe_capabilities(force=force_capability_recheck)
+            gpu.accelerator_verified = verified
+            gpu.capabilities = caps
+            gpu.verification_failure_reason = reason
         return gpu
 
     def shutdown(self) -> None:

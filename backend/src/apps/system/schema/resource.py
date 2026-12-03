@@ -5,10 +5,12 @@ import uuid
 from pydantic import BaseModel, Field, model_validator
 from src.helpers import ValidationError
 
+
 class UserTier(str, enum.Enum):
     GUEST = "guest"
     REGISTERED = "registered"
     PREMIUM = "premium"
+
 
 class LoadLevel(str, enum.Enum):
     NORMAL = "normal"
@@ -25,15 +27,17 @@ class LoadLevel(str, enum.Enum):
         ranks = {LoadLevel.NORMAL: 0, LoadLevel.ELEVATED: 1, LoadLevel.CRITICAL: 2, LoadLevel.EMERGENCY: 3}
         return ranks[self]
 
+
 class WorkloadType(str, enum.Enum):
-    DOWNLOAD = "download"
-    ENCODE = "encode"
-    DIRECT = "direct"
-    PROBE = "probe"
-    AUDIO = "audio"
+    IO = "io"
+    COMPUTE = "compute"
+    LIGHT = "light"
+    GPU = "gpu"
     ML = "ml"
-    RENDER = "render"
-    EGRESS = "egress"
+    NETWORK = "network"
+    BACKGROUND = "background"
+    CUSTOM = "custom"
+
 
 class TokenType(str, enum.Enum):
     CPU = "cpu"
@@ -41,6 +45,7 @@ class TokenType(str, enum.Enum):
     HYBRID = "hybrid"
     NETWORK = "network"
     RAM = "ram"
+
 
 class WorkloadProfile(BaseModel):
     name: str = Field(min_length=1)
@@ -82,6 +87,7 @@ class WorkloadProfile(BaseModel):
         allocated = int(cores * ratio)
         return max(1, min(allocated if allocated > 0 else 1, self.max_thread_cap))
 
+
 class ResourceLease(BaseModel):
     lease_id: str = Field(default_factory=lambda: f"lease_{uuid.uuid4().hex[:12]}")
     job_id: str = Field(min_length=1)
@@ -116,11 +122,12 @@ class ResourceLease(BaseModel):
     def is_expired(self) -> bool:
         return time.time() > self.expires_at
 
+
 class ResourcePermit(BaseModel):
     permit_id: str = Field(default_factory=lambda: f"permit_{uuid.uuid4().hex[:12]}")
     job_id: str = Field(default="")
     user_tier: UserTier = Field(default=UserTier.GUEST)
-    workload_type: WorkloadType = Field(default=WorkloadType.DOWNLOAD)
+    workload_type: WorkloadType = Field(default=WorkloadType.IO)
     workload_name: str = Field(default="")
     allocated_threads: int = Field(default=1, ge=1)
     allocated_memory_mb: int = Field(default=256, ge=1)
@@ -128,7 +135,7 @@ class ResourcePermit(BaseModel):
     gpu_enabled: bool = Field(default=False)
     gpu_device_id: int = Field(default=-1)
     hwaccel: str = Field(default="cpu")
-    preferred_encoder: str = Field(default="libx264")
+    compute_backend: str = Field(default="cpu")
     allocated_vram_mb: int = Field(default=0, ge=0)
     gpu_downgrade_reason: str | None = Field(default=None)
     acquired_at: float = Field(default_factory=time.time, ge=0.0)
@@ -137,6 +144,7 @@ class ResourcePermit(BaseModel):
 
     def release(self) -> None:
         self.released = True
+
 
 class PermitRequest(BaseModel):
     job_id: str = Field(min_length=1)
@@ -152,13 +160,14 @@ class PermitRequest(BaseModel):
     user_id: str = Field(default="")
     user_tier: UserTier = Field(default=UserTier.GUEST)
 
+
 class ResourceCapacity(BaseModel):
     total_cpu_cores: int = Field(ge=1)
-    max_encode_slots: int = Field(ge=1)
-    max_download_slots: int = Field(ge=1)
+    max_compute_slots: int = Field(ge=1)
+    max_io_slots: int = Field(ge=1)
     max_queue_depth: int = Field(default=100, ge=1)
-    active_encode_leases: int = Field(default=0, ge=0)
-    active_download_leases: int = Field(default=0, ge=0)
+    active_compute_leases: int = Field(default=0, ge=0)
+    active_io_leases: int = Field(default=0, ge=0)
     active_total_leases: int = Field(default=0, ge=0)
     load_level: LoadLevel = Field(default=LoadLevel.NORMAL)
     cpu_load_percent: float = Field(default=0.0, ge=0.0)
@@ -168,28 +177,31 @@ class ResourceCapacity(BaseModel):
     active_leases_by_workload: dict[str, int] = Field(default_factory=dict)
 
     @property
-    def available_encode_slots(self) -> int:
-        return max(0, self.max_encode_slots - self.active_encode_leases)
+    def available_compute_slots(self) -> int:
+        return max(0, self.max_compute_slots - self.active_compute_leases)
 
     @property
-    def available_download_slots(self) -> int:
-        return max(0, self.max_download_slots - self.active_download_leases)
+    def available_io_slots(self) -> int:
+        return max(0, self.max_io_slots - self.active_io_leases)
+
 
 class ThrottlingStatus(BaseModel):
     is_throttled: bool = Field(default=False)
     load_level: LoadLevel = Field(default=LoadLevel.NORMAL)
     throttle_reason: str = Field(default="")
     backoff_factor: float = Field(default=1.0, ge=1.0)
-    encode_reduction_ratio: float = Field(default=0.0, ge=0.0, le=1.0)
-    download_reduction_ratio: float = Field(default=0.0, ge=0.0, le=1.0)
+    compute_reduction_ratio: float = Field(default=0.0, ge=0.0, le=1.0)
+    io_reduction_ratio: float = Field(default=0.0, ge=0.0, le=1.0)
     throttled_at: float = Field(default=0.0, ge=0.0)
     recovery_recommendation: str = Field(default="")
+
 
 class LeaseReapReport(BaseModel):
     reaped_count: int = Field(default=0, ge=0)
     reaped_lease_ids: list[str] = Field(default_factory=list)
     scanned_count: int = Field(default=0, ge=0)
     reaped_at: float = Field(default_factory=time.time, ge=0.0)
+
 
 class ThreadBudgetDecision(BaseModel):
     workload: str = Field(min_length=1)

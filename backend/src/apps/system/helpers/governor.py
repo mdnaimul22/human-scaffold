@@ -35,8 +35,8 @@ class ResourceGovernor:
     def __init__(
         self,
         telemetry_source: Optional[Callable[[], HardwareTelemetrySnapshot]] = None,
-        max_encode_slots: Optional[int] = None,
-        max_download_slots: Optional[int] = None,
+        max_compute_slots: Optional[int] = None,
+        max_io_slots: Optional[int] = None,
         allocator: Optional[ResourceAllocator] = None,
         lease_tracker: Optional[LeaseTracker] = None,
         validator: Optional[ResourceValidator] = None,
@@ -46,15 +46,15 @@ class ResourceGovernor:
         circuit_breaker: Optional[HardwareCircuitBreaker] = None,
     ) -> None:
         self._telemetry_source = telemetry_source
-        self.max_encode_slots = max_encode_slots
-        self.max_download_slots = max_download_slots
+        self.max_compute_slots = max_compute_slots
+        self.max_io_slots = max_io_slots
         self.probe = probe or HardwareProbe.get_instance()
         self.profiler = profiler or HardwareProfiler()
         self.budget_calculator = budget_calculator or ResourceBudgetCalculator()
         self.circuit_breaker = circuit_breaker or get_circuit_breaker()
         self.allocator = allocator or ResourceAllocator(
-            max_encode_slots=max_encode_slots,
-            max_download_slots=max_download_slots,
+            max_compute_slots=max_compute_slots,
+            max_io_slots=max_io_slots,
         )
         self.lease_tracker = lease_tracker or LeaseTracker()
         self.validator = validator or ResourceValidator()
@@ -101,7 +101,7 @@ class ResourceGovernor:
         self, snapshot: HardwareTelemetrySnapshot
     ) -> tuple[LoadLevel, str, GpuHealthState, str, SystemResourceBudget]:
         level, load_reason = self.profiler.evaluate_load_level(snapshot)
-        gpu_health, gpu_reason = self.profiler.evaluate_gpu_health(snapshot, self.circuit_breaker, "h264_nvenc")
+        gpu_health, gpu_reason = self.profiler.evaluate_gpu_health(snapshot, self.circuit_breaker, "gpu")
         budget = self.budget_calculator.compute_usable_budget(snapshot, gpu_health)
         return level, load_reason, gpu_health, gpu_reason, budget
 
@@ -114,7 +114,7 @@ class ResourceGovernor:
         level, _ = self.profiler.evaluate_load_level(snapshot)
         return level
 
-    def get_optimal_encode_concurrency(self) -> int:
+    def get_optimal_concurrency(self) -> int:
         try:
             snapshot = self._sample_telemetry()
         except Exception as e:
@@ -127,7 +127,7 @@ class ResourceGovernor:
         else:
             base = max(1, budget.usable_cpu_threads // 4)
         if level == LoadLevel.NORMAL:
-            return min(base, self.max_encode_slots) if self.max_encode_slots is not None else base
+            return min(base, self.max_compute_slots) if self.max_compute_slots is not None else base
         if level == LoadLevel.ELEVATED:
             return max(1, int(base * 0.75))
         return 1
@@ -166,7 +166,7 @@ class ResourceGovernor:
                 f"reason={decision.gpu_downgrade_reason} fallback=cpu(threads={decision.allocated_threads})"
             )
         gpu_tag = (
-            f"cuda:{decision.gpu_device_id}({decision.preferred_encoder},vram={decision.allocated_vram_mb}MB)"
+            f"cuda:{decision.gpu_device_id}({decision.compute_backend},vram={decision.allocated_vram_mb}MB)"
             if decision.gpu_enabled
             else "cpu"
         )
@@ -194,7 +194,7 @@ class ResourceGovernor:
         deadline: float,
         loop: asyncio.AbstractEventLoop,
     ) -> tuple[Optional[ResourcePermit], Optional[asyncio.Event], int, str]:
-        encoder_avail = not self.circuit_breaker.is_tripped("h264_nvenc")
+        device_avail = not self.circuit_breaker.is_tripped("gpu")
         with self._thread_lock:
             profile = self.allocator.get_profile(norm_type)
             slot_capacity = profile.calculate_capacity(level)
@@ -216,7 +216,7 @@ class ResourceGovernor:
                     ledger=ledger,
                     unmaterialized_vram_mb=unmat_vram,
                     slot_capacity=slot_capacity,
-                    encoder_available=encoder_avail,
+                    device_available=device_avail,
                 )
                 if decision is not None:
                     eff_ttl = ttl if (ttl is not None and ttl > 0.0) else profile.default_ttl
@@ -248,7 +248,7 @@ class ResourceGovernor:
                         gpu_enabled=decision.gpu_enabled,
                         gpu_device_id=decision.gpu_device_id,
                         hwaccel=decision.hwaccel,
-                        preferred_encoder=decision.preferred_encoder,
+                        compute_backend=decision.compute_backend,
                         allocated_vram_mb=decision.allocated_vram_mb,
                         gpu_downgrade_reason=decision.gpu_downgrade_reason,
                         lease=lease,
