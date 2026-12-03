@@ -1,7 +1,9 @@
 import pytest
 from sqlalchemy import text
-from src.db.manager import DatabaseManager, get_db_manager, get_session, session_scope
+from src.db.manager import DatabaseManager, get_db_manager
 from src.helpers import ExternalServiceError
+from tests.conftest import ensure_live_postgres
+
 
 @pytest.fixture(autouse=True)
 def clean_manager_singleton():
@@ -9,11 +11,13 @@ def clean_manager_singleton():
     yield
     DatabaseManager.reset_instance()
 
+
 def test_manager_singleton_identity():
     m1 = DatabaseManager()
     m2 = DatabaseManager()
     assert m1 is m2
     assert get_db_manager() is m1
+
 
 def test_uninitialized_manager_raises():
     mgr = DatabaseManager()
@@ -22,10 +26,12 @@ def test_uninitialized_manager_raises():
     with pytest.raises(ExternalServiceError):
         _ = mgr.session_factory
 
+
 @pytest.mark.asyncio
 async def test_manager_lifecycle_and_sessions():
+    pg_url = await ensure_live_postgres()
     mgr = DatabaseManager()
-    mgr.initialize("sqlite+aiosqlite:///:memory:")
+    mgr.initialize(pg_url)
 
     assert await mgr.ping() is True
 

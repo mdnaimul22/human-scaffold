@@ -14,14 +14,20 @@ class DummyItem(DummyBase):
     name: Mapped[str] = mapped_column(String(100))
     value: Mapped[int] = mapped_column(Integer, default=0)
 
+from tests.conftest import ensure_live_postgres
+
 @pytest_asyncio.fixture
 async def async_session():
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    pg_url = await ensure_live_postgres()
+    engine = create_async_engine(pg_url, pool_pre_ping=True)
     async with engine.begin() as conn:
+        await conn.run_sync(DummyBase.metadata.drop_all)
         await conn.run_sync(DummyBase.metadata.create_all)
     session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     async with session_factory() as session:
         yield session
+    async with engine.begin() as conn:
+        await conn.run_sync(DummyBase.metadata.drop_all)
     await engine.dispose()
 
 @pytest.mark.asyncio

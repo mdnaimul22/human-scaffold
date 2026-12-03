@@ -12,15 +12,22 @@ from src.db.system import (
 from src.helpers import get_now_utc
 
 
+from tests.conftest import ensure_live_postgres
+
+
 @pytest_asyncio.fixture
 async def db_session():
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    pg_url = await ensure_live_postgres()
+    engine = create_async_engine(pg_url, pool_pre_ping=True)
     load_metadata()
     async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
     session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     async with session_factory() as session:
         yield session
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
     await engine.dispose()
 
 

@@ -1,6 +1,5 @@
 from __future__ import annotations
 import re
-import uuid
 from typing import Protocol, cast
 from sqlalchemy import MetaData, Table, inspect
 from sqlalchemy.engine import Connection
@@ -12,12 +11,31 @@ from src.helpers import ValidationError
 
 logger = setup_logger(Settings.LOG_DIR / "db.log", name="db.migrations")
 _IDENTIFIER_PATTERN = re.compile(r"^[a-zA-Z0-9_]+$")
-_INTERNAL_TABLES = {"sqlite_sequence", "alembic_version"}
+_INTERNAL_TABLES: frozenset[str] = frozenset({"alembic_version"})
+_SQL_LITERALS: frozenset[str] = frozenset(
+    {"CURRENT_TIMESTAMP", "CURRENT_DATE", "CURRENT_TIME", "NULL", "TRUE", "FALSE"}
+)
+
+
+def _quote_sql_default(raw: str) -> str:
+    stripped = raw.strip()
+    if stripped.upper() == "NOW()":
+        return "CURRENT_TIMESTAMP"
+    if stripped.upper() in _SQL_LITERALS:
+        return stripped
+    if len(stripped) >= 2 and stripped[0] == "'" and stripped[-1] == "'":
+        return stripped
+    if stripped and (stripped.isdigit() or (stripped[0] == "-" and stripped[1:].isdigit())):
+        return stripped
+    escaped = raw.replace("'", "''")
+    return f"'{escaped}'"
+
 
 class InspectorProtocol(Protocol):
     def has_table(self, table_name: str) -> bool: ...
     def get_table_names(self) -> list[str]: ...
     def get_columns(self, table_name: str) -> list[dict[str, str]]: ...
+
 
 class SchemaMigrator:
     def __init__(self, engine: AsyncEngine) -> None:
@@ -37,16 +55,22 @@ class SchemaMigrator:
     def _resolve_default_clause(self, table: Table, col_name: str) -> str:
         col = table.columns[col_name]
         if col.server_default is not None:
-            return str(col.server_default.arg)
+            return _quote_sql_default(str(col.server_default.arg))
         if col.default is not None and col.default.is_scalar:
             val = col.default.arg
             if type(val) is str:
-                return f"'{val}'"
+                return _quote_sql_default(val)
+            if type(val) is bool:
+                return "TRUE" if val else "FALSE"
             return str(val)
         return ""
 
     def _build_alter_sql(
-        self, table_name: str, col_name: str, col_type: str, default_clause: str,
+        self,
+        table_name: str,
+        col_name: str,
+        col_type: str,
+        default_clause: str,
     ) -> str:
         if not _IDENTIFIER_PATTERN.match(table_name) or not _IDENTIFIER_PATTERN.match(col_name):
             raise ValidationError(f"Invalid identifier: {table_name}.{col_name}")
@@ -79,61 +103,6 @@ class SchemaMigrator:
             logger.info(f"Schema migration applied: {table_name}.{col.name} ({col_type})")
         return applied
 
-    async def _migrate_legacy_users(self, conn: AsyncConnection) -> list[str]:
-        existing_cols = await conn.run_sync(self._get_existing_columns, "users")
-        if "google_id" not in existing_cols:
-            return []
-        has_oauth_cols = {"access_token", "refresh_token", "token_expires_at"}.issubset(existing_cols)
-        if has_oauth_cols:
-            res = await conn.exec_driver_sql(
-                "SELECT id, google_id, access_token, refresh_token, token_expires_at, created_at, updated_at FROM users"
-            )
-        else:
-            res = await conn.exec_driver_sql(
-                "SELECT id, google_id, NULL, NULL, NULL, created_at, updated_at FROM users"
-            )
-        rows = res.fetchall()
-        for row in rows:
-            uid, gid, atok, rtok, exp, c_at, u_at = row[0], row[1], row[2], row[3], row[4], row[5], row[6]
-            if not gid:
-                continue
-            await conn.exec_driver_sql(
-                "INSERT OR IGNORE INTO user_identities "
-                "(id, user_id, provider, subject, access_token_enc, refresh_token_enc, token_expires_at, created_at, updated_at) "
-                "VALUES (:id, :uid, 'google', :sub, :at, :rt, :exp, COALESCE(:ca, CURRENT_TIMESTAMP), COALESCE(:ua, CURRENT_TIMESTAMP))",
-                {"id": uuid.uuid4().hex, "uid": uid, "sub": gid, "at": atok, "rt": rtok, "exp": exp, "ca": c_at, "ua": u_at},
-            )
-        await conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
-        await conn.exec_driver_sql("DROP TABLE IF EXISTS users__new")
-        await conn.exec_driver_sql(
-            "CREATE TABLE users__new ("
-            "id VARCHAR(32) NOT NULL, email VARCHAR(255) NOT NULL, name VARCHAR(100) NOT NULL, "
-            "avatar_url TEXT, tier VARCHAR(20) DEFAULT 'registered' NOT NULL, "
-            "status VARCHAR(20) DEFAULT 'active' NOT NULL, "
-            "created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, "
-            "updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, "
-            "CONSTRAINT pk_users PRIMARY KEY (id))"
-        )
-        has_profile_cols = {"avatar_url", "tier"}.issubset(existing_cols)
-        if has_profile_cols:
-            await conn.exec_driver_sql(
-                "INSERT INTO users__new (id, email, name, avatar_url, tier, status, created_at, updated_at) "
-                "SELECT id, email, name, avatar_url, COALESCE(tier, 'registered'), 'active', "
-                "COALESCE(created_at, CURRENT_TIMESTAMP), COALESCE(updated_at, CURRENT_TIMESTAMP) FROM users"
-            )
-        else:
-            await conn.exec_driver_sql(
-                "INSERT INTO users__new (id, email, name, avatar_url, tier, status, created_at, updated_at) "
-                "SELECT id, email, name, NULL, 'registered', 'active', "
-                "COALESCE(created_at, CURRENT_TIMESTAMP), COALESCE(updated_at, CURRENT_TIMESTAMP) FROM users"
-            )
-        await conn.exec_driver_sql("DROP TABLE users")
-        await conn.exec_driver_sql("ALTER TABLE users__new RENAME TO users")
-        await conn.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_email ON users (email)")
-        await conn.exec_driver_sql("PRAGMA foreign_keys=ON")
-        logger.info("Migrated legacy users.google_id and OAuth tokens into user_identities")
-        return ["users.identities_migrated", "users.schema_normalized"]
-
     async def detect_orphans(self, conn: AsyncConnection, active_names: set[str]) -> list[str]:
         existing = await conn.run_sync(self._get_existing_tables)
         sys_names = system_table_names()
@@ -158,7 +127,9 @@ class SchemaMigrator:
         return dropped
 
     async def run(
-        self, metadata: MetaData | None = None, domain_root: str = "src/db/domain",
+        self,
+        metadata: MetaData | None = None,
+        domain_root: str = "src/db/domain",
     ) -> dict[str, list[str]]:
         results: dict[str, list[str]] = {}
         custom_meta = metadata is not None and metadata is not Base.metadata
@@ -175,9 +146,6 @@ class SchemaMigrator:
             for table in tables:
                 if table.name not in existing_before:
                     results[table.name] = [f"{table.name}.__created__"]
-            legacy_applied = await self._migrate_legacy_users(conn)
-            if legacy_applied:
-                results.setdefault("users", []).extend(legacy_applied)
             for table in tables:
                 applied = await self.migrate_table(conn, table)
                 if applied:
