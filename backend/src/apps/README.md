@@ -101,7 +101,7 @@ A multi-tier asynchronous workload supervision factory capable of executing back
 - **Multilane Priority Queueing:** Segregates tasks into dedicated execution lanes (`CRITICAL`, `HIGH`, `NORMAL`, `BACKGROUND`) with strict worker concurrency boundaries.
 - **Content-Hash Deduplication:** Computes deterministic SHA-256 hashes of task specifications to automatically deduplicate redundant in-flight and recently executed jobs.
 - **Resource Permit Injection:** Workers must hold an active permit from `SystemManager` before beginning execution, guaranteeing workloads never overwhelm host compute limits.
-- **Real-Time SSE Telemetry (`live_monitor`):** Emits live progress, state transitions, and step metrics over HTTP Server-Sent Events with zero external broker requirements.
+- **Real-Time SSE Telemetry (`monitor`):** Emits live progress, state transitions, and step metrics over HTTP Server-Sent Events with zero external broker requirements.
 
 ### 4. `docker/` (Universal Container Substrate & Image Engine)
 Provides an autonomous virtualization control plane that manages containerized sidecars through declarative specifications.

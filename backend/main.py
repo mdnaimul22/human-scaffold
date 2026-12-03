@@ -10,8 +10,6 @@ from src.helpers import (
     register_middleware,
     register_error_handlers,
     kill_pid,
-    init_redis,
-    shutdown_redis,
 )
 from src.apps import (
     DockerManager,
@@ -19,12 +17,15 @@ from src.apps import (
     WAFManager,
     get_git_manager,
     get_job_manager,
+    get_redis_manager,
+    get_sse_manager,
     get_system_manager,
     get_tunnel_manager,
 )
 from src.db import DatabaseManager
 from src.providers import get_proxy_manager
-from src.routers import auth_router, system_router
+from src.routers import auth_router, domain_routers, jobs_router, sse_router, system_router
+from src.services.apps.sse import get_sse_service
 
 logger = setup_logger(boss_name="main.txt")
 db_manager = DatabaseManager()
@@ -44,16 +45,18 @@ async def _startup_apps() -> None:
     except Exception as e:
         logger.error(f"DockerManager execution failed: {e}")
 
-    try:
-        await init_redis()
-    except Exception as e:
-        logger.warning(f"Failed to initialize Redis cache: {e}")
+    await get_redis_manager().start()
+    logger.info("RedisManager initialized")
+
+    await get_sse_manager().start()
+    logger.info("SseManager initialized")
 
     sys_mgr = get_system_manager()
     await sys_mgr.start_async()
 
     job_mgr = get_job_manager()
     await job_mgr.start()
+    get_sse_service().register_jobs_guard(job_mgr)
 
     try:
         if NginxManager.setup_and_reload():
@@ -101,8 +104,9 @@ async def _shutdown_apps() -> None:
 
     await WAFManager().shutdown()
     await get_job_manager().shutdown()
+    await get_sse_manager().stop()
     await get_system_manager().stop_async()
-    await shutdown_redis()
+    await get_redis_manager().stop()
     await db_manager.shutdown()
 
 
@@ -141,6 +145,10 @@ register_error_handlers(app, logger)
 
 app.include_router(system_router)
 app.include_router(auth_router)
+app.include_router(sse_router)
+app.include_router(jobs_router)
+for _domain_router in domain_routers():
+    app.include_router(_domain_router)
 
 
 if __name__ == "__main__":

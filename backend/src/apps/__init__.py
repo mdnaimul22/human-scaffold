@@ -23,6 +23,12 @@ _MANAGERS: dict[str, str] = {
     # nginx
     "NginxManager": ".nginx",
     "get_nginx_manager": ".nginx",
+    # redis
+    "RedisManager": ".redis",
+    "get_redis_manager": ".redis",
+    # sse
+    "SseManager": ".sse",
+    "get_sse_manager": ".sse",
     # system
     "SystemManager": ".system",
     "get_system_manager": ".system",
