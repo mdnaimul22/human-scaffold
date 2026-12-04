@@ -21,6 +21,12 @@ def is_port_open(port: int, host: str = "127.0.0.1", timeout: float = 0.5) -> bo
     except OSError:
         return False
 
+def _probe_host(bind_ip: str) -> str:
+    """Resolve wildcard or empty bind addresses to loopback for local TCP health checks."""
+    clean = bind_ip.strip()
+    return "127.0.0.1" if clean in ("", "0.0.0.0", "::") else clean
+
+
 def _host_port(spec: ContainerSpec) -> Optional[int]:
     """Return the host-side TCP port where the container is exposed."""
     if spec.port is None:
@@ -90,8 +96,30 @@ class ContainerEngine:
         return False
 
     @classmethod
+    def ensure_network(cls, network_name: str) -> bool:
+        """Create a custom bridge network if missing; skip built-in Docker network modes."""
+        clean = network_name.strip()
+        if not clean or clean in ("bridge", "host", "none"):
+            return True
+        try:
+            insp = subprocess.run(["docker", "network", "inspect", clean], capture_output=True, text=True, timeout=10)
+            if insp.returncode == 0:
+                return True
+            logger.info(f"Creating Docker/Kiri network '{clean}'...")
+            created = subprocess.run(["docker", "network", "create", clean], capture_output=True, text=True, timeout=15)
+            if created.returncode == 0:
+                return True
+            logger.warning(f"Failed to create network '{clean}': {created.stderr}")
+            return False
+        except Exception as err:
+            logger.warning(f"Exception ensuring network '{clean}': {err}")
+            return False
+
+    @classmethod
     def launch_fresh(cls, spec: ContainerSpec, max_retries: int = 30) -> bool:
         subprocess.run(["docker", "rm", "-f", spec.name], capture_output=True, text=True, timeout=15)
+        if not cls.ensure_network(spec.network_mode):
+            return False
         cmd: list[str] = [
             "docker", "run", "-d",
             "--name", spec.name,
@@ -105,6 +133,11 @@ class ContainerEngine:
                 cmd.extend(["--net", spec.network_mode])
             if spec.port is not None:
                 cmd.extend(["-p", f"{spec.bind_ip}:{h_port}:{spec.port}"])
+
+        for host_entry in spec.extra_hosts:
+            clean_entry = host_entry.strip()
+            if clean_entry:
+                cmd.extend(["--add-host", clean_entry])
 
         for k, v in spec.environment.items():
             cmd.extend(["-e", f"{k}={v}"])
@@ -126,8 +159,9 @@ class ContainerEngine:
             state = cls.get_state(spec.name)
             return state.is_running
 
+        probe_host = _probe_host(spec.bind_ip)
         for _ in range(max_retries):
-            if is_port_open(h_port, host=spec.bind_ip, timeout=0.3):
+            if is_port_open(h_port, host=probe_host, timeout=0.3):
                 _sleep_interval(0.5)
                 logger.info(f"Container '{spec.name}' is verified healthy on port {h_port}.")
                 return True
@@ -144,15 +178,16 @@ class ContainerEngine:
         on_bg_ready: Optional[Callable[[], None]] = None,
     ) -> bool:
         h_port = _host_port(spec)
-        if h_port is not None and is_port_open(h_port, host=spec.bind_ip):
+        probe_host = _probe_host(spec.bind_ip)
+        if h_port is not None and is_port_open(h_port, host=probe_host):
             return True
 
-        state = cls.get_state(spec.name, port=h_port, host=spec.bind_ip)
+        state = cls.get_state(spec.name, port=h_port, host=probe_host)
         if state.is_running and (h_port is None or state.port_open):
             return True
 
         if state.status == ContainerStatus.STOPPED:
-            started = cls.start_existing(spec.name, port=h_port, host=spec.bind_ip)
+            started = cls.start_existing(spec.name, port=h_port, host=probe_host)
             if started:
                 return True
             logger.warning(f"Existing container '{spec.name}' failed to resume. Recreating...")

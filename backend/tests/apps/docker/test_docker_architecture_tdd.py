@@ -2,13 +2,14 @@ from __future__ import annotations
 import socket
 import subprocess
 import threading
-from pathlib import Path
+import uuid
 from unittest.mock import MagicMock, patch
 import pytest
 from src.apps.docker.helpers.container import ContainerEngine
 from src.apps.docker.helpers.image import ImagePuller
-from src.apps.docker.helpers.schema import CONTAINER_SPECS_ADAPTER, ContainerSpec, ContainerStatus
+from src.apps.docker.helpers.schema import ContainerSpec
 from src.apps.docker.manager import DockerManager
+from src.config import delete, write_text
 
 
 def test_schema_supports_extra_hosts_and_stop_grace_period() -> None:
@@ -27,9 +28,12 @@ def test_schema_supports_extra_hosts_and_stop_grace_period() -> None:
     assert spec.network_mode == "app-net"
 
 
-def test_env_interpolation_reads_from_db_env_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    db_env = tmp_path / ".db"
-    db_env.write_text(
+def test_env_interpolation_reads_from_db_env_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    tag = uuid.uuid4().hex[:8]
+    db_env = f"tmp/tdd_docker_{tag}.db"
+    containers_json = f"tmp/tdd_docker_{tag}.json"
+    write_text(
+        db_env,
         "\n".join([
             "DOCKER_NETWORK=cluster-net",
             "DOCKER_BIND_IP=0.0.0.0",
@@ -37,10 +41,9 @@ def test_env_interpolation_reads_from_db_env_file(tmp_path: Path, monkeypatch: p
             "DOCKER_DBX_ENABLED=true",
             "DBX_PASSWORD=super-secret-pass",
         ]),
-        encoding="utf-8",
     )
-    containers_json = tmp_path / "containers.json"
-    containers_json.write_text(
+    write_text(
+        containers_json,
         """
         [
             {
@@ -68,7 +71,6 @@ def test_env_interpolation_reads_from_db_env_file(tmp_path: Path, monkeypatch: p
             }
         ]
         """,
-        encoding="utf-8",
     )
     monkeypatch.delenv("DOCKER_NETWORK", raising=False)
     monkeypatch.delenv("DOCKER_BIND_IP", raising=False)
@@ -79,7 +81,7 @@ def test_env_interpolation_reads_from_db_env_file(tmp_path: Path, monkeypatch: p
 
     DockerManager.reset_instance()
     try:
-        mgr = DockerManager(config_path=str(containers_json), env_path=str(db_env))
+        mgr = DockerManager(config_path=containers_json, env_path=db_env)
         pg = mgr.get_spec("app-postgres")
         dbx = mgr.get_spec("app-dbx")
         assert pg is not None
@@ -93,15 +95,19 @@ def test_env_interpolation_reads_from_db_env_file(tmp_path: Path, monkeypatch: p
         assert dbx.extra_hosts == ["host.docker.internal:host-gateway"]
     finally:
         DockerManager.reset_instance()
+        delete(db_env)
+        delete(containers_json)
 
 
 def test_env_interpolation_fails_fast_when_required_var_missing_on_enabled_spec(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db_env = tmp_path / ".db"
-    db_env.write_text("DOCKER_NETWORK=app-net\n", encoding="utf-8")
-    containers_json = tmp_path / "containers.json"
-    containers_json.write_text(
+    tag = uuid.uuid4().hex[:8]
+    db_env = f"tmp/tdd_docker_{tag}.db"
+    containers_json = f"tmp/tdd_docker_{tag}.json"
+    write_text(db_env, "DOCKER_NETWORK=app-net\n")
+    write_text(
+        containers_json,
         """
         [
             {
@@ -113,24 +119,27 @@ def test_env_interpolation_fails_fast_when_required_var_missing_on_enabled_spec(
             }
         ]
         """,
-        encoding="utf-8",
     )
     monkeypatch.delenv("MISSING_REQUIRED_SECRET", raising=False)
     DockerManager.reset_instance()
     try:
-        mgr = DockerManager(config_path=str(containers_json), env_path=str(db_env))
+        mgr = DockerManager(config_path=containers_json, env_path=db_env)
         assert mgr.get_spec("app-dbx") is None
     finally:
         DockerManager.reset_instance()
+        delete(db_env)
+        delete(containers_json)
 
 
 def test_disabled_spec_with_unset_secret_does_not_block_other_specs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db_env = tmp_path / ".db"
-    db_env.write_text("DOCKER_NETWORK=app-net\n", encoding="utf-8")
-    containers_json = tmp_path / "containers.json"
-    containers_json.write_text(
+    tag = uuid.uuid4().hex[:8]
+    db_env = f"tmp/tdd_docker_{tag}.db"
+    containers_json = f"tmp/tdd_docker_{tag}.json"
+    write_text(db_env, "DOCKER_NETWORK=app-net\n")
+    write_text(
+        containers_json,
         """
         [
             {
@@ -149,16 +158,17 @@ def test_disabled_spec_with_unset_secret_does_not_block_other_specs(
             }
         ]
         """,
-        encoding="utf-8",
     )
     monkeypatch.delenv("UNSET_OPTIONAL_SECRET", raising=False)
     DockerManager.reset_instance()
     try:
-        mgr = DockerManager(config_path=str(containers_json), env_path=str(db_env))
+        mgr = DockerManager(config_path=containers_json, env_path=db_env)
         assert mgr.get_spec("app-postgres") is not None
         assert mgr.get_spec("app-dbx") is None
     finally:
         DockerManager.reset_instance()
+        delete(db_env)
+        delete(containers_json)
 
 
 def test_ensure_network_creates_custom_bridge_and_skips_builtins() -> None:
@@ -204,11 +214,13 @@ def test_launch_fresh_passes_add_host_custom_net_and_probes_loopback_for_wildcar
         assert checked_hosts == [(5432, "127.0.0.1")]
 
 
-def test_stop_container_uses_spec_stop_grace_period(tmp_path: Path) -> None:
-    db_env = tmp_path / ".db"
-    db_env.write_text("", encoding="utf-8")
-    containers_json = tmp_path / "containers.json"
-    containers_json.write_text(
+def test_stop_container_uses_spec_stop_grace_period() -> None:
+    tag = uuid.uuid4().hex[:8]
+    db_env = f"tmp/tdd_docker_{tag}.db"
+    containers_json = f"tmp/tdd_docker_{tag}.json"
+    write_text(db_env, "")
+    write_text(
+        containers_json,
         """
         [
             {
@@ -220,16 +232,17 @@ def test_stop_container_uses_spec_stop_grace_period(tmp_path: Path) -> None:
             }
         ]
         """,
-        encoding="utf-8",
     )
     DockerManager.reset_instance()
     try:
-        mgr = DockerManager(config_path=str(containers_json), env_path=str(db_env))
+        mgr = DockerManager(config_path=containers_json, env_path=db_env)
         with patch.object(mgr._engine, "stop", return_value=True) as mock_stop:
             assert mgr.stop_container("app-dbx") is True
             mock_stop.assert_called_once_with("app-dbx", timeout=90)
     finally:
         DockerManager.reset_instance()
+        delete(db_env)
+        delete(containers_json)
 
 
 def test_live_kiri_multi_path_networking_proof() -> None:
