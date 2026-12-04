@@ -69,7 +69,9 @@ flowchart TD
 
 ## Usage Instructions
 
-### 1. Declaring Containers (`data/apps/docker/containers.json`)
+### 1. Configuration (`env/.docker`) & Manifest (`data/apps/docker/containers.json`)
+`DockerSettings` (`src/config/apps/docker.py`) loads `env/.docker` into `Settings` (`DOCKER_CONFIG_FILE`, `DOCKER_AUTO_INSTALL`, `DOCKER_DEFAULT_NETWORK`, `DOCKER_DEFAULT_BIND_IP`, `DOCKER_EXTRA_HOSTS`, `DOCKER_STOP_ON_SHUTDOWN`, `DOCKER_STOP_TIMEOUT_SEC`, `DOCKER_PROBE_TIMEOUT_SEC`).
+
 Add or edit entries in `data/apps/docker/containers.json`. Set `"enabled": true` for containers managed automatically at startup (`DockerManager().ensure_all()`):
 
 ```json
@@ -78,16 +80,15 @@ Add or edit entries in `data/apps/docker/containers.json`. Set `"enabled": true`
     "image": "postgres:16-alpine",
     "port": 5432,
     "host_port": 5432,
-    "bind_ip": "127.0.0.1",
-    "network_mode": "bridge",
     "restart_policy": "unless-stopped",
-    "environment": { "POSTGRES_USER": "app", "POSTGRES_PASSWORD": "app", "POSTGRES_DB": "app" },
+    "stop_grace_period": 15,
+    "environment": { "POSTGRES_USER": "${POSTGRES_USER:-app}", "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD:-app}", "POSTGRES_DB": "${POSTGRES_DB:-app}" },
     "volumes": { "app-postgres-data": "/var/lib/postgresql/data" },
     "enabled": true,
     "background_pull": false
 }
 ```
-> Note: On hosts where `5432` or `6379` are already occupied, change `"host_port"` (e.g., `5434` / `6381`) and update `env/.db` / `env/.redis` to match. `ContainerEngine` probes `host_port` (not the internal container `port`).
+> Note: When `network_mode`, `bind_ip`, or `extra_hosts` are omitted from a spec, `DockerManager` inherits `DOCKER_DEFAULT_NETWORK` (auto-creating custom bridge networks such as `app-net` for container-to-container DNS), `DOCKER_DEFAULT_BIND_IP` (probing `127.0.0.1` automatically when set to `0.0.0.0`), and `DOCKER_EXTRA_HOSTS`. `${VAR}` / `${VAR:-default}` placeholders resolve dynamically from `os.environ` and `Settings`.
 
 ### 2. Programmatic Lifecycle Control
 ```python

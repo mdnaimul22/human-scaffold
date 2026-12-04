@@ -21,6 +21,8 @@ class ContainerSpec(BaseModel):
     command: Optional[str] = None
     environment: dict[str, str] = Field(default_factory=dict)
     volumes: dict[str, str] = Field(default_factory=dict)
+    extra_hosts: list[str] = Field(default_factory=list)
+    stop_grace_period: Optional[int] = Field(default=None, ge=1, le=300)
     enabled: bool = True
     background_pull: bool = False
 

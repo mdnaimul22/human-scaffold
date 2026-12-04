@@ -124,6 +124,11 @@ async def _shutdown_apps() -> None:
     await get_system_manager().stop_async()
     await get_redis_manager().stop()
     await db_manager.shutdown()
+    if Settings.DOCKER_STOP_ON_SHUTDOWN:
+        try:
+            await asyncio.to_thread(DockerManager().stop_all)
+        except Exception as e:
+            logger.error(f"Failed to stop Docker containers on shutdown: {e}")
 
 
 async def _startup_domain() -> None:
