@@ -1,4 +1,8 @@
 from __future__ import annotations
+from .cache import (
+    CachedAuthUser, cache_jti_ok, cache_revoked_jti, cache_user_record,
+    fetch_auth_cache, invalidate_user_cache, is_jti_revoked_cached,
+)
 from .guards import (
     get_current_user, get_optional_user,
     optional_principal, require_principal, require_scope,
@@ -17,6 +21,9 @@ from .tokens import (
 from .vault import decrypt_secret, encrypt_secret
 
 __all__ = [
+    # cache.py
+    "CachedAuthUser", "cache_jti_ok", "cache_revoked_jti", "cache_user_record",
+    "fetch_auth_cache", "invalidate_user_cache", "is_jti_revoked_cached",
     # guards.py
     "get_current_user", "get_optional_user",
     "optional_principal", "require_principal", "require_scope",

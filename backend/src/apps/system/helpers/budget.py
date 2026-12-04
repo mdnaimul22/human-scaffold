@@ -164,7 +164,12 @@ class ResourceBudgetCalculator:
         gpu_enabled: bool,
         slot_capacity: int,
     ) -> tuple[Optional[int], str, str, str, Optional[str]]:
-        avail_threads = max(0, budget.usable_cpu_threads - ledger.committed_threads)
+        used_threads = (
+            ledger.committed_compute_threads
+            if ledger.committed_compute_threads is not None
+            else ledger.committed_threads
+        )
+        avail_threads = max(0, budget.usable_cpu_threads - used_threads)
         if gpu_enabled:
             desired_threads = max(
                 profile.min_threads,
@@ -198,7 +203,7 @@ class ResourceBudgetCalculator:
 
         is_compute = profile.token_type in (TokenType.CPU.value, TokenType.HYBRID.value)
         if is_compute and avail_threads < profile.min_threads:
-            return None, "", "", "", f"cpu_budget_exhausted({ledger.committed_threads}/{budget.usable_cpu_threads})"
+            return None, "", "", "", f"cpu_budget_exhausted({used_threads}/{budget.usable_cpu_threads})"
         allocated_threads = max(1, min(desired_threads, max(1, avail_threads)))
         return allocated_threads, hwaccel, compute_backend, token_type, None
 

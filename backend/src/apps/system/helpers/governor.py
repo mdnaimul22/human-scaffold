@@ -88,7 +88,8 @@ class ResourceGovernor:
         to_notify: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
         with self._thread_lock:
             if workload_type is not None:
-                queue = self._waiters.get(workload_type.strip().lower())
+                norm = workload_type.strip().lower()
+                queue = self._waiters.get(norm)
                 if queue:
                     to_notify.append(queue[0])
             else:
@@ -320,7 +321,7 @@ class ResourceGovernor:
         wait_logged = False
         loop = asyncio.get_running_loop()
         wait_event: Optional[asyncio.Event] = None
-        poll_step = max(0.5, Settings.SYSTEM_TELEMETRY_POLL_INTERVAL_SEC)
+        poll_step = min(0.25, Settings.SYSTEM_TELEMETRY_POLL_INTERVAL_SEC)
 
         try:
             while True:
@@ -396,7 +397,12 @@ class ResourceGovernor:
                 self.allocator.release(lease.workload_type)
             snapshot = self.lease_tracker.get_commitment_snapshot()
         if released:
-            self._wake_waiters(lease.workload_type)
+            shared_freed = (
+                lease.cpu_cores_allocated > 0
+                or lease.memory_bytes_allocated > 0
+                or lease.vram_bytes_allocated > 0
+            )
+            self._wake_waiters(None if shared_freed else lease.workload_type)
             held_sec = max(0.0, time.time() - lease.allocated_at)
             logger.info(
                 f"permit.released job={lease.job_id} workload={lease.workload_type} "

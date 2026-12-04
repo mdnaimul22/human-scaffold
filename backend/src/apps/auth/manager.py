@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import hmac
 import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
+from src.apps.auth.helpers.cache import cache_revoked_jti, invalidate_user_cache
 from src.apps.auth.helpers.oauth import (
     exchange_google_code_async, get_google_auth_url, refresh_google_access_token_async,
 )
@@ -71,6 +72,7 @@ class AuthManager:
         access_jwt = create_token(
             user.id, tier=user.tier, expires_in_seconds=Settings.JWT_EXPIRY_HOURS * 3600,
         )
+        await invalidate_user_cache(user.id)
         logger.info(f"Authenticated Google user: {user.email} ({user.id})")
         return AuthSessionBundle(
             token=access_jwt, access_token=access_jwt, refresh_token=raw_refresh,
@@ -115,6 +117,7 @@ class AuthManager:
             return
         exp_dt = datetime.fromtimestamp(claims.exp, tz=timezone.utc) if claims.exp else get_now_utc()
         await RevokedTokenRepository(session).revoke(claims.jti, claims.sub, exp_dt)
+        await cache_revoked_jti(claims.jti, claims.exp)
 
     async def revoke_session(self, session_id: str, session: AsyncSession) -> None:
         await SessionRepository(session).revoke(session_id)
@@ -143,6 +146,7 @@ class AuthManager:
                         identity.access_token_enc = encrypt_secret(new_access)
                         identity.token_expires_at = exp_utc
                         await session.commit()
+                        await invalidate_user_cache(user_id)
                 except Exception as exc:
                     logger.warning(f"Failed to auto-refresh {provider} credential for user={user_id}: {exc}")
         return ProviderCredential(

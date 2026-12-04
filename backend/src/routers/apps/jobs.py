@@ -2,7 +2,7 @@ from __future__ import annotations
 from typing import Optional
 from fastapi import APIRouter, Depends, Request, Response
 from sse_starlette import EventSourceResponse
-from src.apps.auth import TokenClaims, decode_token_claims
+from src.apps.auth import TokenClaims, decode_token_claims, is_jti_revoked_cached
 from src.config import Settings, setup_logger
 from src.helpers import AuthenticationError
 from src.schema import JobCancelRequest, JobCancelResult, JobProgress
@@ -31,11 +31,14 @@ def _extract_job_token(request: Request) -> Optional[str]:
     return None
 
 
-def _require_job_caller(request: Request) -> TokenClaims:
+async def _require_job_caller(request: Request) -> TokenClaims:
     token = _extract_job_token(request)
     if not token:
         raise AuthenticationError("Authentication required for jobs API")
-    return decode_token_claims(token, expected_type="access")
+    claims = decode_token_claims(token, expected_type="access")
+    if claims.jti and await is_jti_revoked_cached(claims.jti):
+        raise AuthenticationError("Token has been revoked")
+    return claims
 
 
 def _is_admin_claims(claims: TokenClaims) -> bool:

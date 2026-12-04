@@ -83,6 +83,12 @@ class StreamWorkerConsumer:
         self._groups_ready: bool = False
         self._wfq_cursor: int = 0
         self._pool_cursor: int = 0
+        self._slot_freed: Optional[asyncio.Event] = None
+
+    def _slot_event(self) -> asyncio.Event:
+        if self._slot_freed is None:
+            self._slot_freed = asyncio.Event()
+        return self._slot_freed
 
     def enabled_lanes(self) -> list[str]:
         enabled = [p for p in ALL_POOLS if self.control.pools.is_enabled(p)]
@@ -108,6 +114,8 @@ class StreamWorkerConsumer:
 
     def _release_pool(self, pool_name: str) -> None:
         self._pool_in_flight[pool_name] = max(0, self._pool_in_flight.get(pool_name, 0) - 1)
+        if self._slot_freed is not None:
+            self._slot_freed.set()
 
     async def publish_heartbeat(self) -> Optional[WorkerHeartbeat]:
         redis = get_redis_manager()
@@ -229,31 +237,41 @@ class StreamWorkerConsumer:
         rotated_pools = ready_pools[pool_offset:] + ready_pools[:pool_offset]
         self._pool_cursor = (self._pool_cursor + 1) % len(ALL_POOLS)
 
-        # Phase 1: WFQ pull querying one stream lane at a time so COUNT=1 never prefetches extra pools
         for tier in tier_order:
+            tier_lanes = {f"jobs:stream:{pool_name}:{tier}": ">" for pool_name in rotated_pools}
+            res = await redis.xreadgroup(
+                self.group,
+                self.consumer_name,
+                tier_lanes,
+                count=1,
+                block_ms=None,
+            )
+            by_stream = {s: entries for s, entries in res if entries}
+            if not by_stream:
+                continue
+            picked: Optional[tuple[str, str, dict[str, str]]] = None
             for pool_name in rotated_pools:
                 lane = f"jobs:stream:{pool_name}:{tier}"
-                res = await redis.xreadgroup(
-                    self.group,
-                    self.consumer_name,
-                    {lane: ">"},
-                    count=1,
-                    block_ms=None,
-                )
-                for stream_name, entries in res:
-                    if entries:
-                        entry_id, fields = entries[0]
-                        return stream_name, entry_id, fields
+                entries = by_stream.get(lane)
+                if not entries:
+                    continue
+                entry_id, fields = entries[0]
+                if picked is None:
+                    picked = (lane, entry_id, fields)
+                else:
+                    self._prefetched.append((lane, entry_id, fields))
+            if picked is not None:
+                return picked
 
-        # Phase 2: idle block across admissible lanes; stash any extra multi-stream arrivals cleanly
         if block_ms is not None and block_ms > 0:
             lanes = build_priority_lanes(ready_pools)
+            eff_block = min(block_ms, 50) if len(ready_pools) < len(self.enabled_pools()) else block_ms
             res = await redis.xreadgroup(
                 self.group,
                 self.consumer_name,
                 {lane: ">" for lane in lanes},
                 count=1,
-                block_ms=block_ms,
+                block_ms=eff_block,
             )
             collected: list[tuple[str, str, dict[str, str]]] = []
             for stream_name, entries in res:
@@ -400,6 +418,9 @@ class StreamWorkerConsumer:
         quota_keys: tuple[str, ...] = tuple(json.loads(raw_qkeys)) if raw_qkeys else ()
 
         acked_by_handler = False
+        current_task = asyncio.current_task()
+        if job_id and current_task is not None:
+            self.control.register_task(job_id, current_task)
         try:
             if not job_id or not service_type:
                 if redis.connected:
@@ -449,6 +470,8 @@ class StreamWorkerConsumer:
                 )
                 acked_by_handler = True
         finally:
+            if job_id:
+                self.control.unregister_task(job_id)
             self._active_entries.pop((stream_name, entry_id), None)
             self._release_pool(pool_name)
             if not acked_by_handler and redis.connected:
@@ -529,13 +552,28 @@ class StreamWorkerConsumer:
         return reclaimed
 
     async def _run_loop_step(self, block_ms: int, reclaim_counter: int) -> int:
-        processed = await self.process_once(block_ms=block_ms, wait=False)
+        drained = 0
+        while drained < 16:
+            count = await self.process_once(block_ms=None, wait=False)
+            if count == 0:
+                break
+            drained += count
+        if drained == 0:
+            drained = await self.process_once(block_ms=block_ms, wait=False)
         next_counter = reclaim_counter + 1
         if next_counter >= 20:
             next_counter = 0
             await self.reclaim_stale(wait=False)
-        if processed == 0:
-            await asyncio.sleep(0.05)
+        if drained == 0:
+            slot_ev = self._slot_event()
+            slot_ev.clear()
+            if not any(self._has_pool_cap(p) for p in self.enabled_pools()):
+                try:
+                    await asyncio.wait_for(slot_ev.wait(), timeout=0.05)
+                except asyncio.TimeoutError:
+                    pass
+            else:
+                await asyncio.sleep(0.02)
         return next_counter
 
     async def run_forever(self, stop_event: Optional[asyncio.Event] = None) -> None:

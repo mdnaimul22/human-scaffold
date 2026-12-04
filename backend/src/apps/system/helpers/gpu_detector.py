@@ -140,7 +140,7 @@ def _parse_float_field(raw: str, default: float = 0.0) -> float:
 
 class GpuDetector:
     def __init__(self, capability_probe: Optional[CapabilityProbe] = None) -> None:
-        self._nvml_lock = threading.Lock()
+        self._nvml_lock = threading.RLock()
         self._nvml_initialized: bool = False
         self._nvml_failed: bool = False
         self._cap_lock = threading.Lock()
@@ -263,32 +263,33 @@ class GpuDetector:
         )
 
     def _probe_nvml(self) -> Optional[GpuTelemetry]:
-        if not self._ensure_nvml():
-            return None
-        try:
-            import pynvml
-
-            count = int(pynvml.nvmlDeviceGetCount())
-            if count <= 0:
+        with self._nvml_lock:
+            if not self._ensure_nvml():
                 return None
-            driver_ver = _normalize_driver(pynvml.nvmlSystemGetDriverVersion())
-            devices = [self._probe_nvml_device(i, driver_ver) for i in range(count)]
-            primary = devices[0]
-            return GpuTelemetry(
-                device_id=primary.device_id,
-                name=primary.name,
-                total_vram_bytes=primary.total_vram_bytes,
-                free_vram_bytes=primary.free_vram_bytes,
-                compute_capability=primary.compute_capability,
-                driver_version=driver_ver,
-                cuda_available=True,
-                device_count=len(devices),
-                devices=devices,
-                backend=GpuBackend.NVML,
-            )
-        except Exception as exc:
-            logger.warning(f"NVML telemetry query failed, falling back to nvidia-smi: {exc}")
-            return None
+            try:
+                import pynvml
+
+                count = int(pynvml.nvmlDeviceGetCount())
+                if count <= 0:
+                    return None
+                driver_ver = _normalize_driver(pynvml.nvmlSystemGetDriverVersion())
+                devices = [self._probe_nvml_device(i, driver_ver) for i in range(count)]
+                primary = devices[0]
+                return GpuTelemetry(
+                    device_id=primary.device_id,
+                    name=primary.name,
+                    total_vram_bytes=primary.total_vram_bytes,
+                    free_vram_bytes=primary.free_vram_bytes,
+                    compute_capability=primary.compute_capability,
+                    driver_version=driver_ver,
+                    cuda_available=True,
+                    device_count=len(devices),
+                    devices=devices,
+                    backend=GpuBackend.NVML,
+                )
+            except Exception as exc:
+                logger.warning(f"NVML telemetry query failed, falling back to nvidia-smi: {exc}")
+                return None
 
     def _resolve_nvidia_smi(self) -> Optional[str]:
         found = shutil.which("nvidia-smi")

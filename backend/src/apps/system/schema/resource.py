@@ -242,6 +242,7 @@ class SystemResourceBudget(BaseModel):
 class LedgerCommitmentSnapshot(BaseModel):
     active_leases: int = Field(default=0, ge=0)
     committed_threads: int = Field(default=0, ge=0)
+    committed_compute_threads: int | None = Field(default=None, ge=0)
     committed_ram_mb: int = Field(default=0, ge=0)
     committed_gpu_sessions: int = Field(default=0, ge=0)
     committed_vram_mb: int = Field(default=0, ge=0)

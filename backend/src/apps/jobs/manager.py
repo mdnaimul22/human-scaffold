@@ -329,9 +329,21 @@ class JobManager:
         if job is not None:
             await self._abort_local_job(clean_id, clean_reason)
             await job.flush_dispatch()
-        elif not from_redis and get_db_manager().is_initialized:
-            async with get_db_manager().session_scope() as session:
-                await JobRepository(session).mark_canceled(clean_id, clean_reason)
+        else:
+            if from_redis and redis.connected and current_status in (JobStatus.RECEIVED, JobStatus.QUEUED):
+                msg = "Job canceled by user" if clean_reason == "user_requested" else f"Job canceled: {clean_reason}"
+                canceled_prog = JobProgress(
+                    job_id=clean_id,
+                    status=JobStatus.CANCELED,
+                    progress=0,
+                    message=msg,
+                    user_id=owner_user_id,
+                    error=msg,
+                )
+                await redis.set_val(f"job:state:{clean_id}", canceled_prog.model_dump_json(), ex=3600)
+            if not from_redis and get_db_manager().is_initialized:
+                async with get_db_manager().session_scope() as session:
+                    await JobRepository(session).mark_canceled(clean_id, clean_reason)
 
         return JobCancelResult(
             job_id=clean_id,

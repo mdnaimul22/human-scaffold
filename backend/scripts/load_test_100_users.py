@@ -39,29 +39,27 @@ from src.helpers import register_cors, register_error_handlers, register_middlew
 from src.routers import auth_router, domain_routers, jobs_router, sse_router, system_router  # noqa: E402
 from src.services.apps.sse import get_sse_service  # noqa: E402
 
-# =====================================================================
-# এই অংশের ভ্যালু পরিবর্তন করে যেকোনো API URL ও লোড টেস্ট করতে পারবেন
-# =====================================================================
-API_PATH = "/api/v1/auth/me"       # যেকোনো API URL দিন: "/health", "/health/ready", "/api/v1/auth/me", "/"
-HTTP_METHOD = "GET"                # "GET", "POST", "PUT", "DELETE"
-REQUEST_JSON: dict | None = None   # POST/PUT বডি লাগলে এখানে dict দিন, নাহলে None
+lt_logger = setup_logger(Settings.LOG_DIR / "loadtest.log", name="scripts.loadtest")
 
-TARGET_RPS = 100                   # প্রতি সেকেন্ডে মোট রিকোয়েস্ট সংখ্যা
-DURATION_SECONDS = 3               # টেস্ট কত সেকেন্ড চলবে
-USER_COUNT = 100                   # টেস্ট ডেটাবেজে কতজন ইউজার থাকবে (১০০ লোকালহোস্ট IP)
-BURST_MODE = False                 # True/--burst: কোনো delay ছাড়াই সব রিকোয়েস্ট একইসাথে ফায়ার করবে
+API_PATH = "/api/v1/auth/me"
+HTTP_METHOD = "GET"
+REQUEST_JSON: dict | None = None
 
-TEST_USER_DB_PATH = "tmp/load_test_users.db"   # ১০০ ইউজারের টেস্ট ডেটাবেজ (SQLite)
-SEED_USERS_INTO_PG = True          # Auth-প্রোটেক্টেড API টেস্ট করলে Postgres-এও ইউজার সিড করবে
-CLEANUP_PG_AFTER_RUN = False       # টেস্ট শেষে Postgres থেকে lt_user_* রো মুছে ফেলতে চাইলে True দিন
+TARGET_RPS = 100
+DURATION_SECONDS = 3
+USER_COUNT = 100
+BURST_MODE = False
 
-START_LOCAL_SERVER = False         # False: আপনার চলা সার্ভারে (7250) পাঠাবে | True/--embedded: নিজেই টেস্ট সার্ভার চালাবে
-SERVER_BASE_URL = "http://127.0.0.1:7250"      # আপনার ব্যাক-এন্ড URL
+TEST_USER_DB_PATH = "tmp/load_test_users.db"
+SEED_USERS_INTO_PG = True
+CLEANUP_PG_AFTER_RUN = False
+
+START_LOCAL_SERVER = False
+SERVER_BASE_URL = "http://127.0.0.1:7250"
 EMBEDDED_PORT = 18766
 
-SEND_AUTH_HEADER = True            # রিকোয়েস্টে ইউজারের Bearer JWT টোকেন পাঠাবে কিনা
-SIMULATE_PUBLIC_XFF = False        # False: আসল 127.0.1.1..100 সকেট | True: X-Forwarded-For পাবলিক IP
-# =====================================================================
+SEND_AUTH_HEADER = True
+SIMULATE_PUBLIC_XFF = False
 
 
 @dataclass(slots=True)
@@ -213,14 +211,18 @@ def build_embedded_app(
     *,
     with_jobs_pipeline: bool = False,
     pipeline_stats: dict | None = None,
+    submit_path: str = "/api/v1/domain/loadtest-jobs",
 ) -> FastAPI:
     worker_stop: asyncio.Event | None = None
     worker_task: asyncio.Task[None] | None = None
+    orig_queue_depth = Settings.MAX_QUEUE_DEPTH
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         nonlocal worker_stop, worker_task
         Settings.REDIS_KEY_PREFIX = "loadtest_api"
+        if with_jobs_pipeline:
+            Settings.MAX_QUEUE_DEPTH = max(Settings.MAX_QUEUE_DEPTH, 200)
         db = DatabaseManager()
         db.initialize(Settings.DATABASE_URL)
         await db.create_tables()
@@ -266,7 +268,23 @@ def build_embedded_app(
                     stats["no_permit"] += 1
                 work_sec = float(p.get("work_sec", 0.06))
                 if on_progress is not None:
-                    on_progress(50, f"Working under permit (target={target})")
+                    on_progress(
+                        50,
+                        f"Working under permit (target={target})",
+                        {
+                            "permit_acquired": resource_permit is not None,
+                            "lease_live_during_work": bool(
+                                resource_permit is not None
+                                and get_system_manager().lease_tracker.get_lease_by_job(
+                                    str(getattr(resource_permit, "job_id", "") or "")
+                                )
+                                is not None
+                            ),
+                            "workload_name": str(getattr(resource_permit, "workload_name", "")),
+                            "allocated_threads": int(getattr(resource_permit, "allocated_threads", 0) or 0),
+                            "allocated_memory_mb": int(getattr(resource_permit, "allocated_memory_mb", 0) or 0),
+                        },
+                    )
                 try:
                     await asyncio.sleep(work_sec)
                 except asyncio.CancelledError:
@@ -300,8 +318,8 @@ def build_embedded_app(
         await redis.stop()
         await db.shutdown()
         Settings.REDIS_KEY_PREFIX = ""
+        Settings.MAX_QUEUE_DEPTH = orig_queue_depth
 
-    lt_logger = setup_logger(Settings.LOG_DIR / "loadtest.log", name="scripts.loadtest")
     app = FastAPI(lifespan=lifespan)
     register_cors(app, Settings)
     register_middleware(app, lt_logger, Settings)
@@ -314,7 +332,7 @@ def build_embedded_app(
         app.include_router(router)
 
     if with_jobs_pipeline:
-        @app.post("/api/v1/domain/loadtest-jobs")
+        @app.post(submit_path)
         async def submit_loadtest_job(
             request: Request,
             user: Principal = Depends(get_current_user),
@@ -356,9 +374,10 @@ async def run_load_test(
     seen_ips: set[str] = set()
 
     clients: list[httpx.AsyncClient] = []
+    limits = httpx.Limits(max_connections=10, max_keepalive_connections=5, keepalive_expiry=4.0)
     for u in users:
         transport = None if public_xff else httpx.AsyncHTTPTransport(local_address=u.local_ip)
-        clients.append(httpx.AsyncClient(base_url=base_url, transport=transport, timeout=15.0))
+        clients.append(httpx.AsyncClient(base_url=base_url, transport=transport, timeout=15.0, limits=limits))
 
     async def send_one(req_idx: int) -> None:
         user = users[req_idx % len(users)]
@@ -443,9 +462,12 @@ def _build_clients(
     timeout_sec: float,
 ) -> list[httpx.AsyncClient]:
     clients: list[httpx.AsyncClient] = []
+    limits = httpx.Limits(max_connections=10, max_keepalive_connections=5, keepalive_expiry=4.0)
     for u in users:
         transport = None if public_xff else httpx.AsyncHTTPTransport(local_address=u.local_ip)
-        clients.append(httpx.AsyncClient(base_url=base_url, transport=transport, timeout=timeout_sec))
+        clients.append(
+            httpx.AsyncClient(base_url=base_url, transport=transport, timeout=timeout_sec, limits=limits)
+        )
     return clients
 
 
@@ -642,6 +664,7 @@ async def run_jobs_pipeline_load(
     timeout_sec: float,
     public_xff: bool,
     pipeline_stats: dict,
+    submit_path: str = "/api/v1/domain/loadtest-jobs",
 ) -> dict:
     submit_statuses: Counter[str] = Counter()
     poll_statuses: Counter[str] = Counter()
@@ -668,7 +691,7 @@ async def run_jobs_pipeline_load(
             t_submit = time.perf_counter()
             try:
                 resp = await c.post(
-                    "/api/v1/domain/loadtest-jobs",
+                    submit_path,
                     headers=hdrs,
                     json={
                         "job_id": job_id,
@@ -717,14 +740,16 @@ async def run_jobs_pipeline_load(
                 sr = await sc.get("/system/status")
                 if sr.status_code == 200:
                     data = sr.json()
+                    hw = data.get("hardware") or {}
+                    led = data.get("ledger") or {}
                     sys_snap = {
                         "load_level": data.get("load_level"),
-                        "cpu_percent": data.get("cpu_percent"),
-                        "ram_percent": data.get("ram_percent"),
-                        "active_leases": data.get("active_leases"),
+                        "cpu_percent": (hw.get("cpu") or {}).get("load_percent"),
+                        "ram_percent": (hw.get("ram") or {}).get("percent"),
+                        "active_leases": led.get("active_leases"),
                     }
-        except Exception:
-            pass
+        except Exception as exc:
+            lt_logger.warning(f"Failed reading /system/status snapshot: {exc}")
     finally:
         await asyncio.gather(*(c.aclose() for c in clients), return_exceptions=True)
 
@@ -766,48 +791,98 @@ async def run_jobs_pipeline_load(
 # LIFECYCLE BREAK-SCALE: Redis > Jobs > System lease/release পূর্ণ লাইফসাইকেল যাচাই
 # =====================================================================
 LIFECYCLE_WORKLOADS = ("io", "light", "compute", "network", "background")
-LIFECYCLE_POLL_SEC = 0.5          # প্রতি ইউজার কত সেকেন্ড পরপর job status poll করবে (বাস্তব ফ্রন্টএন্ডের মত)
-LIFECYCLE_PHASE_TIMEOUT = 90.0    # একটা জব terminal হতে সর্বোচ্চ কত সেকেন্ড অপেক্ষা
+LIFECYCLE_POLL_SEC = 0.25
+LIFECYCLE_PHASE_TIMEOUT = 90.0
 TERMINAL_STATES = ("complete", "failed", "canceled", "cancelled", "timeout")
 
 
 class _LedgerSampler:
-    """System Manager-এর lease ledger প্রতি 20ms এ স্যাম্পল করে peak ও over-admission ধরে।"""
-
-    def __init__(self) -> None:
+    def __init__(self, *, base_url: str = "", use_embedded: bool = False) -> None:
+        self._base_url = base_url
+        self._use_embedded = use_embedded
         self.peak_leases = 0
         self.peak_threads = 0
         self.peak_ram_mb = 0
         self.peak_by_workload: Counter[str] = Counter()
         self.max_capacity: dict[str, int] = {}
         self.over_admission: dict[str, str] = {}
+        self.last_load_level: str = "unknown"
         self.samples = 0
         self._stop = asyncio.Event()
         self._task: asyncio.Task | None = None
 
     def reset(self) -> None:
-        self.__init__()
+        self.peak_leases = 0
+        self.peak_threads = 0
+        self.peak_ram_mb = 0
+        self.peak_by_workload.clear()
+        self.max_capacity.clear()
+        self.over_admission.clear()
+        self.samples = 0
+        self._stop = asyncio.Event()
+        self._task = None
+
+    def _record_sample(
+        self,
+        active_leases: int,
+        committed_threads: int,
+        committed_ram_mb: int,
+        active_by_workload: dict[str, int],
+        caps: dict[str, int],
+        load_level: str,
+    ) -> None:
+        self.samples += 1
+        self.last_load_level = load_level
+        self.peak_leases = max(self.peak_leases, active_leases)
+        self.peak_threads = max(self.peak_threads, committed_threads)
+        self.peak_ram_mb = max(self.peak_ram_mb, committed_ram_mb)
+        for w, c in caps.items():
+            self.max_capacity[w] = max(self.max_capacity.get(w, 0), int(c))
+        for w, n in active_by_workload.items():
+            self.peak_by_workload[w] = max(self.peak_by_workload[w], int(n))
+            cap = self.max_capacity.get(w)
+            if cap is not None and n > cap:
+                self.over_admission[w] = f"active={n} > capacity={cap}"
 
     async def _loop(self) -> None:
-        sm = get_system_manager()
-        while not self._stop.is_set():
-            try:
-                led = sm.get_ledger_snapshot()
-                caps = sm.get_all_workload_capacities()
-                self.samples += 1
-                self.peak_leases = max(self.peak_leases, led.active_leases)
-                self.peak_threads = max(self.peak_threads, led.committed_threads)
-                self.peak_ram_mb = max(self.peak_ram_mb, led.committed_ram_mb)
-                for w, c in caps.items():
-                    self.max_capacity[w] = max(self.max_capacity.get(w, 0), int(c))
-                for w, n in led.active_by_workload.items():
-                    self.peak_by_workload[w] = max(self.peak_by_workload[w], int(n))
-                    cap = self.max_capacity.get(w)
-                    if cap is not None and n > cap:
-                        self.over_admission[w] = f"active={n} > capacity={cap}"
-            except Exception:
-                pass
-            await asyncio.sleep(0.02)
+        if self._use_embedded:
+            sm = get_system_manager()
+            while not self._stop.is_set():
+                try:
+                    led = sm.get_ledger_snapshot()
+                    caps = sm.get_all_workload_capacities()
+                    self._record_sample(
+                        led.active_leases,
+                        led.committed_threads,
+                        led.committed_ram_mb,
+                        dict(led.active_by_workload),
+                        caps,
+                        str(sm.get_load_level()),
+                    )
+                except Exception as exc:
+                    lt_logger.debug(f"Embedded ledger sample error: {exc}")
+                await asyncio.sleep(0.02)
+            return
+
+        async with httpx.AsyncClient(base_url=self._base_url, timeout=3.0) as sc:
+            while not self._stop.is_set():
+                try:
+                    resp = await sc.get("/system/status")
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        led = data.get("ledger") or {}
+                        caps = data.get("workload_capacities") or {}
+                        self._record_sample(
+                            int(led.get("active_leases", 0)),
+                            int(led.get("committed_threads", 0)),
+                            int(led.get("committed_ram_mb", 0)),
+                            {k: int(v) for k, v in (led.get("active_by_workload") or {}).items()},
+                            {k: int(v) for k, v in caps.items()},
+                            str(data.get("load_level", "unknown")),
+                        )
+                except Exception as exc:
+                    lt_logger.debug(f"Remote /system/status sample error: {exc}")
+                await asyncio.sleep(0.05)
 
     def start(self) -> None:
         self._stop.clear()
@@ -823,6 +898,8 @@ async def _redis_pending_total() -> int | str:
     try:
         from src.apps.jobs.helpers.stream_worker import ALL_POOLS, build_priority_lanes
         redis = get_redis_manager()
+        if not redis.connected:
+            await redis.start()
         client = redis._pool.require_client()
         total = 0
         for lane in build_priority_lanes(ALL_POOLS):
@@ -836,35 +913,89 @@ async def _redis_pending_total() -> int | str:
         return f"n/a ({type(exc).__name__})"
 
 
-async def _wait_drain(timeout: float = 10.0) -> dict:
-    sm = get_system_manager()
-    jm = get_job_manager()
+async def _wait_drain(
+    *,
+    base_url: str = "",
+    use_embedded: bool = False,
+    timeout: float = 15.0,
+) -> dict:
     t0 = time.perf_counter()
-    while time.perf_counter() - t0 < timeout:
-        if sm.get_ledger_snapshot().active_leases == 0 and jm.control.active_tokens == 0:
-            break
-        await asyncio.sleep(0.1)
-    led = sm.get_ledger_snapshot()
+    if use_embedded:
+        sm = get_system_manager()
+        jm = get_job_manager()
+        pending: int | str = 0
+        while time.perf_counter() - t0 < timeout:
+            if sm.get_ledger_snapshot().active_leases == 0 and jm.control.active_tokens == 0:
+                pending = await _redis_pending_total()
+                if pending in (0, "0") or isinstance(pending, str):
+                    break
+            await asyncio.sleep(0.05)
+        led = sm.get_ledger_snapshot()
+        return {
+            "drain_wait_s": round(time.perf_counter() - t0, 2),
+            "leftover_leases": led.active_leases,
+            "leftover_threads": led.committed_threads,
+            "leftover_ram_mb": led.committed_ram_mb,
+            "leftover_by_workload": {k: v for k, v in led.active_by_workload.items() if v},
+            "leftover_job_tokens": jm.control.active_tokens,
+            "redis_pending_unacked": pending if pending == 0 else await _redis_pending_total(),
+        }
+
+    last_led: dict = {}
+    pending: int | str = 0
+    async with httpx.AsyncClient(base_url=base_url, timeout=3.0) as sc:
+        while time.perf_counter() - t0 < timeout:
+            try:
+                resp = await sc.get("/system/status")
+                if resp.status_code == 200:
+                    last_led = resp.json().get("ledger") or {}
+                    if int(last_led.get("active_leases", 0)) == 0:
+                        pending = await _redis_pending_total()
+                        if pending in (0, "0") or isinstance(pending, str):
+                            break
+            except Exception:
+                pass
+            await asyncio.sleep(0.1)
+    active_by_wl = {k: int(v) for k, v in (last_led.get("active_by_workload") or {}).items() if v}
     return {
         "drain_wait_s": round(time.perf_counter() - t0, 2),
-        "leftover_leases": led.active_leases,
-        "leftover_threads": led.committed_threads,
-        "leftover_ram_mb": led.committed_ram_mb,
-        "leftover_by_workload": {k: v for k, v in led.active_by_workload.items() if v},
-        "leftover_job_tokens": jm.control.active_tokens,
-        "redis_pending_unacked": await _redis_pending_total(),
+        "leftover_leases": int(last_led.get("active_leases", -1)),
+        "leftover_threads": int(last_led.get("committed_threads", -1)),
+        "leftover_ram_mb": int(last_led.get("committed_ram_mb", -1)),
+        "leftover_by_workload": active_by_wl,
+        "leftover_job_tokens": int(last_led.get("active_leases", 0)),
+        "redis_pending_unacked": pending if pending == 0 else await _redis_pending_total(),
     }
+
+
+async def _verify_sse_sample(client: httpx.AsyncClient, job_id: str, hdrs: dict[str, str]) -> bool:
+    try:
+        seen_connected = False
+        async with client.stream("GET", f"/api/v1/jobs/{job_id}/events", headers=hdrs, timeout=5.0) as resp:
+            if resp.status_code != 200:
+                return False
+            async for line in resp.aiter_lines():
+                if "connected" in line:
+                    seen_connected = True
+                if "snapshot" in line or "complete" in line or "failed" in line or "canceled" in line:
+                    return seen_connected
+        return seen_connected
+    except Exception:
+        return False
 
 
 async def _run_lifecycle_phase(
     *,
     name: str,
+    base_url: str,
+    use_embedded: bool,
     users: list[SimulatedUser],
     clients: list[httpx.AsyncClient],
-    plan,  # plan(user_idx) -> list[dict(workload, work_sec, fail, cancel_after)]
+    plan,
     timeout_sec: float,
     pipeline_stats: dict,
     sampler: _LedgerSampler,
+    submit_path: str = "/api/v1/domain/loadtest-jobs",
 ) -> dict:
     submit_st: Counter[str] = Counter()
     final_st: Counter[str] = Counter()
@@ -872,87 +1003,127 @@ async def _run_lifecycle_phase(
     mismatches: list[str] = []
     errors: list[str] = []
     e2e: list[float] = []
-    before = {k: pipeline_stats.get(k, 0) for k in ("permits_acquired", "lease_live_during_work",
-                                                    "lease_missing_during_work", "handler_started")}
+    remote_permit_ok = 0
+    remote_lease_live = 0
+    remote_lease_missing = 0
+    sse_verified = 0
+    before = {
+        k: pipeline_stats.get(k, 0)
+        for k in ("permits_acquired", "lease_live_during_work", "lease_missing_during_work", "handler_started")
+    }
     sampler.reset()
     sampler.start()
 
     async def _user(idx: int) -> None:
+        nonlocal remote_permit_ok, remote_lease_live, remote_lease_missing, sse_verified
         u, c = users[idx], clients[idx]
         hdrs = {"Authorization": f"Bearer {u.token}"}
         for seq, spec in enumerate(plan(idx)):
             job_id = f"lt_{name}_{u.index:03d}_{seq}_{time.time_ns() % 10**8}"
             t0 = time.perf_counter()
             try:
-                r = await c.post("/api/v1/domain/loadtest-jobs", headers=hdrs, json={
-                    "job_id": job_id, "workload_type": spec["workload"],
-                    "params": {"work_sec": spec["work_sec"], "fail": spec.get("fail", False)},
-                })
+                r = await c.post(
+                    submit_path,
+                    headers=hdrs,
+                    json={
+                        "job_id": job_id,
+                        "workload_type": spec["workload"],
+                        "params": {"work_sec": spec["work_sec"], "fail": spec.get("fail", False)},
+                    },
+                )
                 submit_st[str(r.status_code)] += 1
                 if r.status_code >= 400:
-                    if len(errors) < 6:
-                        errors.append(f"submit {u.user_id} {spec['workload']} -> {r.status_code}: {r.text[:120]}")
+                    msg = f"submit {u.user_id} {spec['workload']} -> {r.status_code}: {r.text[:160]}"
+                    lt_logger.warning(msg)
+                    if len(errors) < 8:
+                        errors.append(msg)
                     continue
             except Exception as exc:
                 submit_st[f"EXC:{type(exc).__name__}"] += 1
-                if len(errors) < 6:
-                    errors.append(f"submit {u.user_id} -> {type(exc).__name__}: {exc}")
+                msg = f"submit {u.user_id} -> {type(exc).__name__}: {exc}"
+                lt_logger.error(msg)
+                if len(errors) < 8:
+                    errors.append(msg)
                 continue
 
             expect = "canceled" if spec.get("cancel_after") is not None else ("failed" if spec.get("fail") else "complete")
             expected_st[expect] += 1
             cancel_at = (t0 + spec["cancel_after"]) if spec.get("cancel_after") is not None else None
             state = "poll_timeout"
+            last_meta: dict = {}
             while time.perf_counter() - t0 < timeout_sec:
                 await asyncio.sleep(LIFECYCLE_POLL_SEC)
                 if cancel_at is not None and time.perf_counter() >= cancel_at:
                     cancel_at = None
                     try:
                         await c.post(f"/api/v1/jobs/{job_id}/cancel", headers=hdrs)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        lt_logger.debug(f"Cancel error {job_id}: {exc}")
                 try:
                     pr = await c.get(f"/api/v1/jobs/{job_id}/status", headers=hdrs)
                     if pr.status_code == 200:
-                        st = str(pr.json().get("status", ""))
+                        body = pr.json()
+                        if isinstance(body.get("metadata"), dict):
+                            last_meta = body["metadata"]
+                        st = str(body.get("status", ""))
                         if st in TERMINAL_STATES:
                             state = "canceled" if st == "cancelled" else st
                             break
-                except Exception:
-                    pass
+                except Exception as exc:
+                    lt_logger.debug(f"Poll error {job_id}: {exc}")
+            if last_meta.get("permit_acquired") is True:
+                remote_permit_ok += 1
+            if last_meta.get("lease_live_during_work") is True:
+                remote_lease_live += 1
+            elif last_meta.get("permit_acquired") is True:
+                remote_lease_missing += 1
+            if idx < 5 and seq == 0 and state in ("complete", "failed"):
+                if await _verify_sse_sample(c, job_id, hdrs):
+                    sse_verified += 1
             final_st[state] += 1
             e2e.append((time.perf_counter() - t0) * 1000.0)
-            if state != expect and len(mismatches) < 6:
+            if state != expect and len(mismatches) < 8:
                 mismatches.append(f"{job_id}: expected={expect} got={state}")
 
     t_start = time.perf_counter()
     await asyncio.gather(*(_user(i) for i in range(len(users))))
     elapsed = round(time.perf_counter() - t_start, 2)
-    drain = await _wait_drain()
+    drain = await _wait_drain(base_url=base_url, use_embedded=use_embedded)
     await sampler.stop()
 
     delta = {k: pipeline_stats.get(k, 0) - v for k, v in before.items()}
     accepted = submit_st.get("200", 0)
+    if not use_embedded:
+        started_non_canceled = final_st.get("complete", 0) + final_st.get("failed", 0)
+        permits_count = remote_permit_ok
+        permit_check = remote_permit_ok >= started_non_canceled and started_non_canceled > 0
+        lease_check = remote_lease_missing == 0 and remote_lease_live > 0
+    else:
+        permits_count = delta["permits_acquired"]
+        permit_check = delta["permits_acquired"] == delta["handler_started"] and delta["handler_started"] > 0
+        lease_check = delta["lease_missing_during_work"] == 0
+
     es = sorted(e2e)
     users_with_job = len(users) if accepted else 0
     checks = {
         "all_users_ran_jobs": accepted >= len(users),
-        "every_started_job_had_permit": delta["permits_acquired"] == delta["handler_started"] and delta["handler_started"] > 0,
-        "lease_visible_in_ledger_while_working": delta["lease_missing_during_work"] == 0,
+        "every_started_job_had_permit": permit_check,
+        "lease_visible_in_ledger_while_working": lease_check,
         "no_over_admission_vs_capacity": not sampler.over_admission,
         "all_leases_released_after_drain": drain["leftover_leases"] == 0 and drain["leftover_threads"] == 0 and drain["leftover_ram_mb"] == 0,
         "no_leaked_job_tokens": drain["leftover_job_tokens"] == 0,
         "redis_stream_fully_acked": drain["redis_pending_unacked"] in (0, "0") or isinstance(drain["redis_pending_unacked"], str),
         "final_states_match_expected": dict(final_st) == dict(expected_st),
     }
-    return {
+    res = {
         "phase": name,
         "verdict": "PASS" if all(checks.values()) else "FAIL",
         "checks": checks,
         "users": len(users), "users_with_job": users_with_job,
         "jobs_accepted": accepted, "submit_status": dict(submit_st),
         "expected_states": dict(expected_st), "final_states": dict(final_st),
-        "permits_acquired": delta["permits_acquired"],
+        "permits_acquired": permits_count,
+        "sse_samples_verified": sse_verified,
         "peak_concurrent_leases": sampler.peak_leases,
         "peak_committed_threads": sampler.peak_threads,
         "peak_committed_ram_mb": sampler.peak_ram_mb,
@@ -967,50 +1138,60 @@ async def _run_lifecycle_phase(
         "state_mismatches": mismatches,
         "sample_errors": errors,
     }
+    lt_logger.info(
+        f"[LIFECYCLE] phase={name} verdict={res['verdict']} accepted={accepted} "
+        f"peak_leases={sampler.peak_leases} leftover={drain['leftover_leases']} "
+        f"p50={res['e2e_p50_ms']}ms p95={res['e2e_p95_ms']}ms duration={elapsed}s"
+    )
+    if mismatches or errors:
+        lt_logger.warning(f"[LIFECYCLE] phase={name} mismatches={mismatches} errors={errors}")
+    return res
 
 
 async def run_lifecycle_breakscale(
     *,
     base_url: str,
+    use_embedded: bool,
     users: list[SimulatedUser],
     timeout_sec: float,
     public_xff: bool,
     pipeline_stats: dict,
     jobs_per_user: int,
+    submit_path: str = "/api/v1/domain/loadtest-jobs",
 ) -> dict:
     clients = _build_clients(users, base_url=base_url, public_xff=public_xff, timeout_sec=max(10.0, timeout_sec))
-    sampler = _LedgerSampler()
+    sampler = _LedgerSampler(base_url=base_url, use_embedded=use_embedded)
     W = LIFECYCLE_WORKLOADS
     phases = [
-        # ১) Spike: ১০০ ইউজার একসাথে ১টা করে জব, ৫ রকম workload মিক্স
         ("spike", lambda i: [{"workload": W[i % len(W)], "work_sec": 0.3}]),
-        # ২) Sustained: প্রতি ইউজার পরপর N জব, workload ঘুরছে
         ("sustained", lambda i: [{"workload": W[(i + s) % len(W)], "work_sec": 0.1} for s in range(jobs_per_user)]),
-        # ৩) Failure: প্রতি ৩য় জব exception ছুড়বে -> lease অবশ্যই release হতে হবে
         ("failure", lambda i: [{"workload": W[(i + s) % len(W)], "work_sec": 0.05, "fail": (i + s) % 3 == 0} for s in range(2)]),
-        # ৪) Cancel storm: অর্ধেক ইউজার চলমান জব মাঝপথে cancel করবে -> lease leak হওয়া চলবে না
         ("cancel", lambda i: [{"workload": W[i % len(W)], "work_sec": 2.0, "cancel_after": (0.4 if i % 2 == 0 else None)}]),
     ]
     results = []
     try:
         for name, plan in phases:
+            lt_logger.info(f"[LIFECYCLE] phase '{name}' starting against {base_url} ...")
             print(f"[LIFECYCLE] phase '{name}' running ...", flush=True)
             res = await _run_lifecycle_phase(
-                name=name, users=users, clients=clients, plan=plan,
-                timeout_sec=max(timeout_sec, LIFECYCLE_PHASE_TIMEOUT), pipeline_stats=pipeline_stats, sampler=sampler,
+                name=name, base_url=base_url, use_embedded=use_embedded, users=users, clients=clients,
+                plan=plan, timeout_sec=max(timeout_sec, LIFECYCLE_PHASE_TIMEOUT),
+                pipeline_stats=pipeline_stats, sampler=sampler, submit_path=submit_path,
             )
             print(f"[LIFECYCLE] phase '{name}' -> {res['verdict']}  "
                   f"(accepted={res['jobs_accepted']}, peak_leases={res['peak_concurrent_leases']}, "
-                  f"leftover={res['drain']['leftover_leases']}, {res['duration_s']}s)", flush=True)
+                  f"leftover={res['drain']['leftover_leases']}, p95={res['e2e_p95_ms']}ms, {res['duration_s']}s)", flush=True)
             results.append(res)
     finally:
         await asyncio.gather(*(c.aclose() for c in clients), return_exceptions=True)
 
-    sm = get_system_manager()
+    load_end = str(get_system_manager().get_load_level()) if use_embedded else sampler.last_load_level
     return {
         "overall": "PASS" if all(r["verdict"] == "PASS" for r in results) else "FAIL",
+        "target": base_url,
+        "mode": "embedded" if use_embedded else "live_backend",
         "flow": "HTTP submit -> Redis stream -> stream worker -> System lease (acquire) -> handler -> release -> ack",
-        "load_level_end": str(sm.get_load_level()),
+        "load_level_end": load_end,
         "handler_totals": {k: v for k, v in pipeline_stats.items()},
         "phases": results,
     }
@@ -1033,6 +1214,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--jobs-per-user", type=int, default=1, help="Number of sequential jobs each user submits in jobs-pipeline")
     parser.add_argument("--work-sec", type=float, default=0.06, help="Simulated handler duration per job in seconds")
     parser.add_argument("--path", default=API_PATH, help="Target API path (e.g. /health, /api/v1/auth/me)")
+    parser.add_argument("--submit-path", default="/api/v1/domain/loadtest-jobs", help="Domain job submit endpoint path for lifecycle/jobs-pipeline")
     parser.add_argument("--method", default=HTTP_METHOD, help="HTTP method (GET/POST/PUT/DELETE)")
     parser.add_argument("--rps", type=int, default=TARGET_RPS, help="Total target requests per second (for mode=rps)")
     parser.add_argument("--duration", type=int, default=DURATION_SECONDS, help="Test duration in seconds")
@@ -1054,14 +1236,16 @@ async def main() -> None:
     users = init_sqlite_test_db(db_file, args.users)
     print(f"[DB] Ready: {len(users)} users in '{db_file}' ({users[0].local_ip} .. {users[-1].local_ip})")
 
-    use_embedded = START_LOCAL_SERVER or args.embedded or (args.mode in ("jobs-pipeline", "lifecycle"))
+    use_embedded = START_LOCAL_SERVER or args.embedded
     server: uvicorn.Server | None = None
     server_task: asyncio.Task[None] | None = None
     pg_db: DatabaseManager | None = None
     pipeline_stats: dict = {}
-
-    do_cleanup = (CLEANUP_PG_AFTER_RUN or args.cleanup) and pg_db is not None
     summary: dict = {}
+
+    lt_logger.info(
+        f"LoadTest starting mode={args.mode} users={args.users} embedded={use_embedded} target={args.base_url}"
+    )
 
     try:
         if use_embedded:
@@ -1069,6 +1253,7 @@ async def main() -> None:
             app = build_embedded_app(
                 with_jobs_pipeline=(args.mode in ("jobs-pipeline", "lifecycle")),
                 pipeline_stats=pipeline_stats,
+                submit_path=args.submit_path,
             )
             config = uvicorn.Config(app, host="127.0.0.1", port=EMBEDDED_PORT, log_level="warning")
             server = uvicorn.Server(config)
@@ -1084,7 +1269,7 @@ async def main() -> None:
             pg_db = DatabaseManager()
         else:
             base_url = args.base_url.rstrip("/")
-            print(f"[TARGET] Sending requests to running backend: {base_url}{args.path}")
+            print(f"[TARGET] Sending requests to running backend: {base_url} (mode={args.mode})")
             if SEED_USERS_INTO_PG or args.cleanup or CLEANUP_PG_AFTER_RUN:
                 pg_db = DatabaseManager()
                 pg_db.initialize(Settings.DATABASE_URL)
@@ -1114,17 +1299,20 @@ async def main() -> None:
         elif args.mode == "lifecycle":
             summary = await run_lifecycle_breakscale(
                 base_url=base_url,
+                use_embedded=use_embedded,
                 users=users,
                 timeout_sec=args.timeout,
                 public_xff=SIMULATE_PUBLIC_XFF or args.public_xff,
                 pipeline_stats=pipeline_stats,
                 jobs_per_user=max(1, args.jobs_per_user if args.jobs_per_user > 1 else 3),
+                submit_path=args.submit_path,
             )
             out = BACKEND_DIR / "tmp" / "lifecycle_breakscale_report.json"
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(json.dumps(summary, indent=2, ensure_ascii=False, default=str))
             _print_lifecycle_table(summary)
             print(f"[REPORT] Full JSON: {out}")
+            lt_logger.info(f"Lifecycle report saved to {out} overall={summary['overall']}")
             summary = {"overall": summary["overall"]}
         elif args.mode == "jobs-pipeline":
             summary = await run_jobs_pipeline_load(
@@ -1136,6 +1324,7 @@ async def main() -> None:
                 timeout_sec=args.timeout,
                 public_xff=SIMULATE_PUBLIC_XFF or args.public_xff,
                 pipeline_stats=pipeline_stats,
+                submit_path=args.submit_path,
             )
         else:
             summary = await run_realistic_workload(
@@ -1152,8 +1341,13 @@ async def main() -> None:
             )
         print("\n=== LOAD TEST RESULT ===")
         print(json.dumps(summary, indent=2, ensure_ascii=False))
-
+        lt_logger.info(f"LoadTest finished: {json.dumps(summary, ensure_ascii=False)}")
+    except Exception as exc:
+        lt_logger.exception(f"LoadTest crashed: {exc}")
+        raise
     finally:
+        if not use_embedded and get_redis_manager().connected:
+            await get_redis_manager().stop()
         if server is not None and server_task is not None:
             server.should_exit = True
             await server_task

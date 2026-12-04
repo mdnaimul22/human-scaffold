@@ -292,14 +292,14 @@ class JobRecord:
     async def _drain_dispatch(self) -> None:
         redis = get_redis_manager()
         while self._dispatch_queue:
-            payload, source, event_type, progress, status_val, message, is_lifecycle = self._dispatch_queue.popleft()
+            payload, source, event_type, progress, status_val, message, is_db_sync = self._dispatch_queue.popleft()
             if redis.connected:
                 try:
                     await redis.set_val(f"job:state:{self.job_id}", payload, ex=3600)
                 except Exception as exc:
                     logger.debug(f"Redis job state update skipped for {self.job_id}: {exc}")
                 await self._emit_sse_update(source, event_type, progress, status_val, message)
-            if is_lifecycle and get_db_manager().is_initialized:
+            if is_db_sync and get_db_manager().is_initialized:
                 try:
                     await self.sync_db()
                 except Exception as exc:
@@ -333,9 +333,16 @@ class JobRecord:
                 JobStatus.FAILED,
                 JobStatus.TIMEOUT,
             )
+            is_db_sync = self.status in (
+                JobStatus.QUEUED,
+                JobStatus.COMPLETE,
+                JobStatus.CANCELED,
+                JobStatus.FAILED,
+                JobStatus.TIMEOUT,
+            )
             source = "lifecycle" if is_lifecycle else "progress"
             event_type = self.status.value if is_lifecycle else "updated"
-            item = (payload, source, event_type, self.progress, self.status.value, self.message, is_lifecycle)
+            item = (payload, source, event_type, self.progress, self.status.value, self.message, is_db_sync)
             if current_loop is loop:
                 self._dispatch_queue.append(item)
                 if self._dispatch_task is None or self._dispatch_task.done():

@@ -5,7 +5,7 @@ from typing import Optional
 from pydantic import JsonValue
 from sse_starlette import EventSourceResponse
 from starlette.requests import Request
-from src.apps.auth import decode_token_claims
+from src.apps.auth import decode_token_claims, is_jti_revoked_cached
 from src.apps.jobs import JobManager, get_job_manager
 from src.apps.sse import SseEnvelope, SseManager, SseSnapshot, SseSourceSpec, SseStats, get_sse_manager
 from src.apps.system import SystemManager, get_system_manager
@@ -115,6 +115,8 @@ class EventStreamService:
         if not token:
             raise AuthenticationError("Authentication required for SSE channel")
         claims = decode_token_claims(token, expected_type="access")
+        if claims.jti and await is_jti_revoked_cached(claims.jti):
+            raise AuthenticationError("Token has been revoked")
         if not self._manager().has_channel(clean):
             raise NotFoundError("SSE channel", clean)
         is_admin = claims.tier == "admin" or "admin" in claims.scopes or "*" in claims.scopes
@@ -146,8 +148,8 @@ class EventStreamService:
         self._manager().register_snapshot("jobs", _snapshot)
 
     def register_system_guard(self) -> None:
-        def _guard(request: Request, scope: str) -> str:
-            return system_channel_guard(request, scope)
+        async def _guard(request: Request, scope: str) -> str:
+            return await system_channel_guard(request, scope)
 
         self.register_access_guard("system", _guard)
 
@@ -300,6 +302,8 @@ async def jobs_channel_guard(
     if not token:
         raise AuthenticationError("Authentication required for jobs SSE channel")
     claims = decode_token_claims(token, expected_type="access")
+    if claims.jti and await is_jti_revoked_cached(claims.jti):
+        raise AuthenticationError("Token has been revoked")
     is_admin = claims.tier == "admin" or "admin" in claims.scopes or "*" in claims.scopes
     job_id = scope.strip()
     if is_admin:
@@ -314,11 +318,13 @@ async def jobs_channel_guard(
     return job_id
 
 
-def system_channel_guard(request: Request, scope: str = "") -> str:
+async def system_channel_guard(request: Request, scope: str = "") -> str:
     token = _extract_bearer_token(request)
     if not token:
         raise AuthenticationError("Authentication required for system SSE channel")
     claims = decode_token_claims(token, expected_type="access")
+    if claims.jti and await is_jti_revoked_cached(claims.jti):
+        raise AuthenticationError("Token has been revoked")
     is_admin = claims.tier == "admin" or "admin" in claims.scopes or "*" in claims.scopes
     if not is_admin:
         raise PermissionDeniedError("Admin privileges required for system SSE channel")

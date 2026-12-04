@@ -139,11 +139,12 @@ class JobWorker:
             metadata={"worker_pool": pool_name},
         )
         permit_workload = self._permit_workload(workload_type, pool_name)
+        permit_timeout = min(timeout, 2.0) if raise_on_busy else timeout
         permit = await self.control.acquire_resource_permit(
             workload_type=permit_workload,
             job_id=job.job_id,
             user_tier=user_tier,
-            timeout=timeout,
+            timeout=permit_timeout,
         )
         if not permit:
             if raise_on_busy:

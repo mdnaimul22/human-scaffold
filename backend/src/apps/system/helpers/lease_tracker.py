@@ -15,6 +15,7 @@ class LeaseTracker:
         self._leases: dict[str, ResourceLease] = {}
         self._job_to_lease: dict[str, str] = {}
         self._committed_threads: int = 0
+        self._committed_compute_threads: int = 0
         self._committed_ram_bytes: int = 0
         self._committed_gpu_sessions: int = 0
         self._committed_vram_bytes: int = 0
@@ -28,7 +29,10 @@ class LeaseTracker:
         return Settings.SYSTEM_DEFAULT_LEASE_TTL_SEC
 
     def _increment_ledger_locked(self, lease: ResourceLease) -> None:
-        self._committed_threads += max(1, lease.cpu_cores_allocated)
+        threads = max(1, lease.cpu_cores_allocated)
+        self._committed_threads += threads
+        if lease.token_type in (TokenType.CPU.value, TokenType.HYBRID.value):
+            self._committed_compute_threads += threads
         self._committed_ram_bytes += max(0, lease.memory_bytes_allocated)
         if lease.gpu_device_id >= 0:
             self._committed_gpu_sessions += 1
@@ -37,7 +41,10 @@ class LeaseTracker:
         self._active_by_workload[w] = self._active_by_workload.get(w, 0) + 1
 
     def _decrement_ledger_locked(self, lease: ResourceLease) -> None:
-        self._committed_threads = max(0, self._committed_threads - max(1, lease.cpu_cores_allocated))
+        threads = max(1, lease.cpu_cores_allocated)
+        self._committed_threads = max(0, self._committed_threads - threads)
+        if lease.token_type in (TokenType.CPU.value, TokenType.HYBRID.value):
+            self._committed_compute_threads = max(0, self._committed_compute_threads - threads)
         self._committed_ram_bytes = max(0, self._committed_ram_bytes - max(0, lease.memory_bytes_allocated))
         if lease.gpu_device_id >= 0:
             self._committed_gpu_sessions = max(0, self._committed_gpu_sessions - 1)
@@ -147,6 +154,7 @@ class LeaseTracker:
             return LedgerCommitmentSnapshot(
                 active_leases=len(self._leases),
                 committed_threads=self._committed_threads,
+                committed_compute_threads=self._committed_compute_threads,
                 committed_ram_mb=self._committed_ram_bytes // (1024 * 1024),
                 committed_gpu_sessions=self._committed_gpu_sessions,
                 committed_vram_mb=self._committed_vram_bytes // (1024 * 1024),

@@ -3,8 +3,8 @@ from datetime import datetime, timezone
 from typing import Awaitable, Callable, TypedDict
 from sqlalchemy.ext.asyncio import AsyncSession
 from src.apps.auth import (
-    AuthManager, Principal, create_token, decode_token,
-    decode_token_claims, hash_password, verify_password,
+    AuthManager, Principal, cache_revoked_jti, create_token, decode_token,
+    decode_token_claims, hash_password, invalidate_user_cache, verify_password,
 )
 from src.config import Settings, setup_logger
 from src.db import (
@@ -122,6 +122,7 @@ async def verify_email(token: str, session: AsyncSession) -> AuthTokenBundleResu
         raise NotFoundError("User", user_id)
     if user.status != "active":
         await user_repo.update(user.id, status="active")
+        await invalidate_user_cache(user.id)
     logger.info(f"Email verified for user: {user.email}")
     return _build_token_bundle(user)
 
@@ -162,6 +163,7 @@ async def refresh_tokens(refresh_token: str, session: AsyncSession) -> AuthToken
         raise PermissionDeniedError("Account is inactive")
     exp_dt = datetime.fromtimestamp(claims.exp, tz=timezone.utc) if claims.exp else get_now_utc()
     await revoked_repo.revoke(claims.jti, user.id, exp_dt)
+    await cache_revoked_jti(claims.jti, claims.exp)
     return _build_token_bundle(user)
 
 async def logout(refresh_token: str, actor_user_id: str, session: AsyncSession) -> None:
@@ -179,6 +181,7 @@ async def logout(refresh_token: str, actor_user_id: str, session: AsyncSession) 
         raise AuthenticationError("Invalid token: missing token identifier")
     exp_dt = datetime.fromtimestamp(claims.exp, tz=timezone.utc) if claims.exp else get_now_utc()
     await RevokedTokenRepository(session).revoke(claims.jti, actor_user_id, exp_dt)
+    await cache_revoked_jti(claims.jti, claims.exp)
 
 async def purge_expired_revoked_tokens(session: AsyncSession) -> int:
     return await RevokedTokenRepository(session).purge_expired()
@@ -263,4 +266,5 @@ async def update_profile(
     updated = await UserRepository(session).update(user_id, name=clean_name)
     if updated is None:
         raise NotFoundError("User", user_id)
+    await invalidate_user_cache(user_id)
     return await get_user_profile(updated, session)

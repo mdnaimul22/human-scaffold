@@ -193,12 +193,14 @@ class RedisManager:
         client = self._pool.require_client()
         qualified = self._pool.qualify(key)
         try:
-            length = int(await client.rpush(qualified, value))
-            if max_len > 0:
-                await client.ltrim(qualified, -max_len, -1)
-            if ex is not None and ex > 0:
-                await client.expire(qualified, ex)
-            return length
+            async with client.pipeline(transaction=True) as pipe:
+                pipe.rpush(qualified, value)
+                if max_len > 0:
+                    pipe.ltrim(qualified, -max_len, -1)
+                if ex is not None and ex > 0:
+                    pipe.expire(qualified, ex)
+                results = await pipe.execute()
+            return int(results[0])
         except Exception as exc:
             raise ExternalServiceError("Redis", f"Redis rpush_trim failed for '{key}': {exc}") from exc
 
