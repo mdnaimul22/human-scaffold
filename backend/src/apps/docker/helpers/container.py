@@ -21,6 +21,15 @@ def is_port_open(port: int, host: str = "127.0.0.1", timeout: float = 0.5) -> bo
     except OSError:
         return False
 
+def _host_port(spec: ContainerSpec) -> Optional[int]:
+    """Return the host-side TCP port where the container is exposed."""
+    if spec.port is None:
+        return None
+    if spec.network_mode == "host":
+        return spec.port
+    return spec.host_port or spec.port
+
+
 class ContainerEngine:
     @staticmethod
     def get_state(name: str, port: Optional[int] = None, host: str = "127.0.0.1") -> ContainerState:
@@ -88,13 +97,13 @@ class ContainerEngine:
             "--name", spec.name,
             "--restart", spec.restart_policy,
         ]
+        h_port = _host_port(spec)
         if spec.network_mode == "host":
             cmd.extend(["--net", "host"])
         else:
             if spec.network_mode != "bridge":
                 cmd.extend(["--net", spec.network_mode])
             if spec.port is not None:
-                h_port = spec.host_port or spec.port
                 cmd.extend(["-p", f"{spec.bind_ip}:{h_port}:{spec.port}"])
 
         for k, v in spec.environment.items():
@@ -113,18 +122,18 @@ class ContainerEngine:
             logger.warning(f"Failed to deploy container '{spec.name}': {res.stderr}")
             return False
 
-        if spec.port is None:
+        if h_port is None:
             state = cls.get_state(spec.name)
             return state.is_running
 
         for _ in range(max_retries):
-            if is_port_open(spec.port, host=spec.bind_ip, timeout=0.3):
+            if is_port_open(h_port, host=spec.bind_ip, timeout=0.3):
                 _sleep_interval(0.5)
-                logger.info(f"Container '{spec.name}' is verified healthy on port {spec.port}.")
+                logger.info(f"Container '{spec.name}' is verified healthy on port {h_port}.")
                 return True
             _sleep_interval(0.3)
 
-        logger.warning(f"Container '{spec.name}' launched but port {spec.port} failed to respond.")
+        logger.warning(f"Container '{spec.name}' launched but port {h_port} failed to respond.")
         return False
 
     @classmethod
@@ -134,15 +143,16 @@ class ContainerEngine:
         image_mgr: ImagePuller,
         on_bg_ready: Optional[Callable[[], None]] = None,
     ) -> bool:
-        if spec.port is not None and is_port_open(spec.port, host=spec.bind_ip):
+        h_port = _host_port(spec)
+        if h_port is not None and is_port_open(h_port, host=spec.bind_ip):
             return True
 
-        state = cls.get_state(spec.name, port=spec.port, host=spec.bind_ip)
-        if state.is_running and (spec.port is None or state.port_open):
+        state = cls.get_state(spec.name, port=h_port, host=spec.bind_ip)
+        if state.is_running and (h_port is None or state.port_open):
             return True
 
         if state.status == ContainerStatus.STOPPED:
-            started = cls.start_existing(spec.name, port=spec.port, host=spec.bind_ip)
+            started = cls.start_existing(spec.name, port=h_port, host=spec.bind_ip)
             if started:
                 return True
             logger.warning(f"Existing container '{spec.name}' failed to resume. Recreating...")

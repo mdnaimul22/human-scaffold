@@ -127,8 +127,9 @@ class DockerManager:
 
     def get_status(self, name: str) -> ContainerState:
         spec = self.get_spec(name)
-        port = spec.port if spec else None
-        return self._engine.get_state(name, port=port)
+        port = (spec.port if spec.network_mode == "host" else (spec.host_port or spec.port)) if spec else None
+        host = spec.bind_ip if spec else "127.0.0.1"
+        return self._engine.get_state(name, port=port, host=host)
 
 def get_docker_manager() -> DockerManager:
     return DockerManager()

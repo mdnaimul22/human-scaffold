@@ -95,6 +95,29 @@ def test_ensure_running_triggers_bg_pull_when_configured() -> None:
         assert ContainerEngine.ensure_running(spec, image_mgr) is False
         mock_bg_pull.assert_called_once()
 
+def test_ensure_running_uses_host_port_when_mapped() -> None:
+    spec = ContainerSpec(name="test-pg", image="postgres:16-alpine", port=5432, host_port=5434)
+    image_mgr = ImagePuller()
+    checked_ports: list[int] = []
+
+    def fake_port_open(port: int, host: str = "127.0.0.1", timeout: float = 0.5) -> bool:
+        checked_ports.append(port)
+        return port == 5434 and len(checked_ports) > 1
+
+    mock_rm = MagicMock(returncode=0)
+    mock_run = MagicMock(returncode=0)
+    with patch("src.apps.docker.helpers.container.is_port_open", side_effect=fake_port_open), patch.object(
+        ContainerEngine, "get_state", return_value=MagicMock(is_running=False, status=ContainerStatus.MISSING)
+    ) as mock_state, patch.object(image_mgr, "is_available", return_value=True), patch(
+        "subprocess.run", side_effect=[mock_rm, mock_run]
+    ) as mock_sub, patch("src.apps.docker.helpers.container._sleep_interval"):
+        assert ContainerEngine.ensure_running(spec, image_mgr) is True
+        mock_state.assert_called_once_with("test-pg", port=5434, host="127.0.0.1")
+        assert checked_ports == [5434, 5434]
+        run_args = mock_sub.call_args_list[1][0][0]
+        assert "127.0.0.1:5434:5432" in run_args
+
+
 def test_stop_and_remove() -> None:
     mock_res = MagicMock(returncode=0)
     with patch("shutil.which", return_value="/usr/bin/docker"), patch("subprocess.run", return_value=mock_res):
