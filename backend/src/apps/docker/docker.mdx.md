@@ -8,7 +8,7 @@
 
 - **Universal Platform Substrate:** Provide a zero-coupling, reusable container orchestration engine for any modern backend architecture.
 - **Declarative Infrastructure Contract:** Read and validate arbitrary container manifests from configuration (`data/apps/docker/containers.json`) using Pydantic v2 TypeAdapters.
-- **Autonomous Host Provisioning:** Detect Docker CLI and daemon health; automatically restart systemd daemon services or trigger non-interactive host installations when missing.
+- **Autonomous Host Provisioning:** Detect `docker`/`kiri` CLI and Kiri/Docker daemon health; automatically restart `kiri`/`docker` systemd services or trigger non-interactive Kiri installation (`https://runkiri.com/install.sh`) when missing.
 - **Image Lifecycle Engine:** Inspect, cache, synchronously pull, or asynchronously background-download images with completion callbacks.
 - **Resilient Self-Healing:** Manage port responsiveness, inspect container health, resume stopped containers, or cleanly recreate failed instances across bridge and host networking modes.
 - **Universal Scaffold Neutrality:** Zero hardcoded container names, zero domain-specific shortcuts, and zero application-specific image references inside implementation code.
