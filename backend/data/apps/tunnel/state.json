@@ -1,8 +1,0 @@
-{
-  "provider": "cloudflared",
-  "target_host": "127.0.0.1",
-  "target_port": 7250,
-  "public_url": null,
-  "state": "disabled",
-  "updated_at": "2026-12-04T00:30:26.092701+00:00"
-}
