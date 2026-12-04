@@ -2,7 +2,7 @@ from .files import (
     read_text, write_text, read_bytes, write_bytes, read_json, write_json,
     read_yaml, write_yaml, read_pickle, write_pickle,
     exists, is_file, is_dir, ensure_dir, delete, list_files, get_abs_path,
-    get_size, get_mtime, read_from_pos, is_subpath, get_rel_path,
+    get_size, get_mtime, disk_usage_mb, read_from_pos, is_subpath, get_rel_path,
     sys_exists, sys_is_file, sys_is_dir, sys_list_dir, sys_read_text, sys_read_bytes,
 )
 from .dotenv import (
@@ -57,6 +57,7 @@ __all__ = [
     "is_subpath",
     "get_size",
     "get_mtime",
+    "disk_usage_mb",
     "read_from_pos",
     "sys_exists",
     "sys_is_file",

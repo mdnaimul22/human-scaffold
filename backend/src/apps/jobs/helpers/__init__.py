@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from .control import JobControl, StateLock, _positive_int
-from .journal import JobJournalStore, JobRecord, RecoveryPlan, plan_recovery, sanitize_client_error
+from .control import JobControl, StateLock
+from .journal import JobRecord, sanitize_client_error
 from .pools import (
     ALL_POOLS,
     POOL_COMPUTE,
@@ -16,20 +16,16 @@ from .pools import (
 from .results import JobResults
 from .runner import JobRunner, _command_matches, kill_stale_tree, kill_stale_tree_async
 from .stream_worker import JobHandler, StreamWorkerConsumer, build_priority_lanes
-from .submission import JobSubmission, compute_canonical_job_hash, resolve_stream_lane
-from .jobworker import JobWorker
+from .submission import JobStreamSpec, JobSubmission, compute_canonical_job_hash, resolve_stream_lane
+from .jobworker import JobWorker, PermitBusyError
 from .monitor import LiveMonitor
 
 __all__ = [
     # control.py
     "JobControl",
     "StateLock",
-    "_positive_int",
     # journal.py
-    "JobJournalStore",
     "JobRecord",
-    "RecoveryPlan",
-    "plan_recovery",
     "sanitize_client_error",
     # results.py
     "JobResults",
@@ -39,11 +35,13 @@ __all__ = [
     "kill_stale_tree",
     "kill_stale_tree_async",
     # submission.py
+    "JobStreamSpec",
     "JobSubmission",
     "compute_canonical_job_hash",
     "resolve_stream_lane",
     # jobworker.py
     "JobWorker",
+    "PermitBusyError",
     # monitor.py
     "LiveMonitor",
     # pools.py

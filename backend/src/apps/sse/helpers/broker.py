@@ -1,7 +1,9 @@
 from __future__ import annotations
 import asyncio
+from collections import deque
 from dataclasses import dataclass, field
-from typing import AsyncGenerator, Optional, Protocol
+import inspect
+from typing import AsyncGenerator, Callable, Optional, Protocol
 from pydantic import ValidationError as PydanticValidationError
 from src.config import Settings, setup_logger
 from src.helpers import RateLimitError
@@ -9,12 +11,49 @@ from src.apps.redis import get_redis_manager
 from src.apps.sse.schema import SseEnvelope
 
 logger = setup_logger(Settings.LOG_DIR / "sse.log", name="apps.sse.broker")
+_REPLAY_MAX_ITEMS = 50
+_REPLAY_TTL_SEC = 300
 
 
 class SseRedisClient(Protocol):
     async def publish(self, channel: str, message: str) -> int: ...
 
     def subscribe(self, channel: str) -> AsyncGenerator[str, None]: ...
+
+
+def _supports_psub(client: SseRedisClient) -> bool:
+    try:
+        return client.psubscribe is not None  # type: ignore[attr-defined]
+    except AttributeError:
+        return False
+
+
+def _supports_shard(client: SseRedisClient) -> bool:
+    try:
+        return client.spublish is not None and client.ssubscribe is not None  # type: ignore[attr-defined]
+    except AttributeError:
+        return False
+
+
+def _supports_replay(client: SseRedisClient) -> bool:
+    try:
+        return client.rpush_trim is not None and client.lrange is not None  # type: ignore[attr-defined]
+    except AttributeError:
+        return False
+
+
+def _is_connected(client: SseRedisClient) -> bool:
+    try:
+        return bool(client.connected)  # type: ignore[attr-defined]
+    except AttributeError:
+        return True
+
+
+def _has_ready_arg(fn: Callable[..., AsyncGenerator[str, None] | AsyncGenerator[tuple[str, str], None]]) -> bool:
+    try:
+        return "ready_event" in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
 
 
 @dataclass(eq=False)
@@ -51,6 +90,8 @@ class SseChannelBroker:
         self._channels: dict[str, set[SseSubscriber]] = {}
         self._scoped_subs: dict[tuple[str, str], set[SseSubscriber]] = {}
         self._listeners: dict[tuple[str, str], asyncio.Task[None]] = {}
+        self._listener_ready: dict[tuple[str, str], asyncio.Event] = {}
+        self._local_replays: dict[tuple[str, str], deque[str]] = {}
         self._stopping: bool = False
 
     def _redis(self) -> SseRedisClient:
@@ -60,18 +101,13 @@ class SseChannelBroker:
     def scoped_pubsub(self) -> bool:
         if self._scoped_override is not None:
             return self._scoped_override
-        return bool(getattr(Settings, "SSE_SCOPED_PUBSUB", True) and hasattr(self._redis(), "psubscribe"))
+        return bool(Settings.SSE_SCOPED_PUBSUB and _supports_psub(self._redis()))
 
     @property
     def sharded_pubsub(self) -> bool:
         if self._sharded_override is not None:
             return self._sharded_override
-        redis = self._redis()
-        return bool(
-            getattr(Settings, "SSE_SHARDED_PUBSUB", False)
-            and hasattr(redis, "spublish")
-            and hasattr(redis, "ssubscribe")
-        )
+        return bool(Settings.SSE_SHARDED_PUBSUB and _supports_shard(self._redis()))
 
     @property
     def max_connections(self) -> int:
@@ -92,6 +128,9 @@ class SseChannelBroker:
         if self.scoped_pubsub and scope:
             return f"{self._redis_prefix}:{channel}:scope:{scope}"
         return f"{self._redis_prefix}:{channel}"
+
+    def _replay_key(self, channel: str, scope: str = "") -> str:
+        return f"{self._redis_prefix}:replay:{channel}:{scope or '__all__'}"
 
     def _route_key(self, channel: str, scope: str) -> tuple[str, str]:
         return (channel, scope if self.scoped_pubsub else "")
@@ -116,55 +155,171 @@ class SseChannelBroker:
                 delivered += 1
         return delivered
 
-    def _dispatch_local(self, envelope: SseEnvelope) -> int:
-        if not self.scoped_pubsub or not envelope.scope:
-            return self._dispatch_route((envelope.channel, ""), envelope)
-        delivered = self._dispatch_route((envelope.channel, envelope.scope), envelope)
-        delivered += self._dispatch_route((envelope.channel, ""), envelope)
-        return delivered
+    def _handle_raw(self, route_key: tuple[str, str], label: str, raw: str) -> None:
+        try:
+            envelope = SseEnvelope.model_validate_json(raw)
+        except PydanticValidationError as exc:
+            logger.warning(f"Dropped malformed SSE payload on '{label}': {exc}")
+            return
+        self._dispatch_route(route_key, envelope)
 
-    async def _consume_stream(self, channel: str, route_key: tuple[str, str]) -> None:
+    async def _consume_plain(
+        self,
+        stream_fn: Callable[..., AsyncGenerator[str, None]],
+        redis_key: str,
+        route_key: tuple[str, str],
+        ready_event: asyncio.Event,
+    ) -> None:
+        if _has_ready_arg(stream_fn):
+            stream = stream_fn(redis_key, ready_event=ready_event)
+            try:
+                async for raw in stream:
+                    if self._stopping:
+                        return
+                    self._handle_raw(route_key, redis_key, raw)
+            finally:
+                await stream.aclose()
+            return
+
+        stream = stream_fn(redis_key)
+        first_task = asyncio.create_task(stream.__anext__())
+        try:
+            await asyncio.sleep(0)
+            if first_task.done():
+                exc = first_task.exception()
+                if exc is not None:
+                    if type(exc) is StopAsyncIteration:
+                        ready_event.set()
+                        return
+                    raise exc
+                first_raw = first_task.result()
+                ready_event.set()
+                if self._stopping:
+                    return
+                self._handle_raw(route_key, redis_key, first_raw)
+            else:
+                ready_event.set()
+                try:
+                    first_raw = await first_task
+                except StopAsyncIteration:
+                    return
+                if self._stopping:
+                    return
+                self._handle_raw(route_key, redis_key, first_raw)
+            async for raw in stream:
+                if self._stopping:
+                    return
+                self._handle_raw(route_key, redis_key, raw)
+        finally:
+            if not first_task.done():
+                first_task.cancel()
+                await asyncio.gather(first_task, return_exceptions=True)
+            await stream.aclose()
+
+    async def _consume_pattern(
+        self,
+        psub_fn: Callable[..., AsyncGenerator[tuple[str, str], None]],
+        pattern: str,
+        channel: str,
+        route_key: tuple[str, str],
+        ready_event: asyncio.Event,
+    ) -> None:
+        if _has_ready_arg(psub_fn):
+            stream = psub_fn(pattern, ready_event=ready_event)
+            try:
+                async for _msg_ch, raw in stream:
+                    if self._stopping:
+                        return
+                    self._dispatch_pattern(route_key, channel, pattern, raw)
+            finally:
+                await stream.aclose()
+            return
+
+        stream = psub_fn(pattern)
+        first_task = asyncio.create_task(stream.__anext__())
+        try:
+            await asyncio.sleep(0)
+            if first_task.done():
+                exc = first_task.exception()
+                if exc is not None:
+                    if type(exc) is StopAsyncIteration:
+                        ready_event.set()
+                        return
+                    raise exc
+                _, first_raw = first_task.result()
+                ready_event.set()
+                if self._stopping:
+                    return
+                self._dispatch_pattern(route_key, channel, pattern, first_raw)
+            else:
+                ready_event.set()
+                try:
+                    _, first_raw = await first_task
+                except StopAsyncIteration:
+                    return
+                if self._stopping:
+                    return
+                self._dispatch_pattern(route_key, channel, pattern, first_raw)
+            async for _msg_ch, raw in stream:
+                if self._stopping:
+                    return
+                self._dispatch_pattern(route_key, channel, pattern, raw)
+        finally:
+            if not first_task.done():
+                first_task.cancel()
+                await asyncio.gather(first_task, return_exceptions=True)
+            await stream.aclose()
+
+    def _dispatch_pattern(
+        self,
+        route_key: tuple[str, str],
+        channel: str,
+        pattern: str,
+        raw: str,
+    ) -> None:
+        try:
+            envelope = SseEnvelope.model_validate_json(raw)
+        except PydanticValidationError as exc:
+            logger.warning(f"Dropped malformed SSE payload on '{pattern}': {exc}")
+            return
+        if envelope.channel != channel:
+            return
+        self._dispatch_route(route_key, envelope)
+
+    async def _consume_stream(
+        self,
+        channel: str,
+        route_key: tuple[str, str],
+        ready_event: asyncio.Event,
+    ) -> None:
         _, scope = route_key
         redis = self._redis()
         redis_key = self._redis_channel(channel, scope)
 
-        if self.scoped_pubsub and not scope and hasattr(redis, "psubscribe"):
+        if self.scoped_pubsub and not scope and _supports_psub(redis):
             pattern = f"{self._redis_prefix}:{channel}*"
-            async for _msg_ch, raw in redis.psubscribe(pattern):
-                if self._stopping:
-                    return
-                try:
-                    envelope = SseEnvelope.model_validate_json(raw)
-                except PydanticValidationError as exc:
-                    logger.warning(f"Dropped malformed SSE payload on '{pattern}': {exc}")
-                    continue
-                if envelope.channel != channel:
-                    continue
-                self._dispatch_route(route_key, envelope)
+            await self._consume_pattern(
+                redis.psubscribe,  # type: ignore[attr-defined]
+                pattern,
+                channel,
+                route_key,
+                ready_event,
+            )
             return
 
-        if self.scoped_pubsub and self.sharded_pubsub and scope and hasattr(redis, "ssubscribe"):
-            stream = redis.ssubscribe(redis_key)
+        if self.scoped_pubsub and self.sharded_pubsub and scope and _supports_shard(redis):
+            stream_fn = redis.ssubscribe  # type: ignore[attr-defined]
         else:
-            stream = redis.subscribe(redis_key)
+            stream_fn = redis.subscribe
+        await self._consume_plain(stream_fn, redis_key, route_key, ready_event)
 
-        async for raw in stream:
-            if self._stopping:
-                return
-            try:
-                envelope = SseEnvelope.model_validate_json(raw)
-            except PydanticValidationError as exc:
-                logger.warning(f"Dropped malformed SSE payload on '{redis_key}': {exc}")
-                continue
-            self._dispatch_route(route_key, envelope)
-
-    async def _redis_listener(self, route_key: tuple[str, str]) -> None:
+    async def _redis_listener(self, route_key: tuple[str, str], ready_event: asyncio.Event) -> None:
         channel, scope = route_key
         redis_key = self._redis_channel(channel, scope)
         backoff = 0.05
         while not self._stopping and self._scoped_subs.get(route_key):
             try:
-                await self._consume_stream(channel, route_key)
+                await self._consume_stream(channel, route_key, ready_event)
                 if self._stopping:
                     return
                 backoff = 0.05
@@ -178,15 +333,18 @@ class SseChannelBroker:
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2.0, 5.0)
 
-    def _ensure_listener(self, route_key: tuple[str, str]) -> None:
-        if self._stopping:
-            return
+    def _ensure_listener(self, route_key: tuple[str, str]) -> asyncio.Event:
         existing = self._listeners.get(route_key)
         if existing is not None and not existing.done():
-            return
-        self._listeners[route_key] = asyncio.create_task(self._redis_listener(route_key))
+            return self._listener_ready.setdefault(route_key, asyncio.Event())
+        ready_event = asyncio.Event()
+        self._listener_ready[route_key] = ready_event
+        if not self._stopping:
+            self._listeners[route_key] = asyncio.create_task(self._redis_listener(route_key, ready_event))
+        return ready_event
 
     async def _cancel_listener(self, route_key: tuple[str, str]) -> None:
+        self._listener_ready.pop(route_key, None)
         task = self._listeners.pop(route_key, None)
         if task is None or task.done():
             return
@@ -215,6 +373,23 @@ class SseChannelBroker:
         self._ensure_listener(route_key)
         return sub
 
+    async def subscribe_ready(
+        self,
+        channel: str,
+        sources: frozenset[str] = frozenset(),
+        scope: str = "",
+        timeout: float = 1.0,
+    ) -> SseSubscriber:
+        sub = self.subscribe(channel, sources=sources, scope=scope)
+        route_key = self._route_key(channel, scope.strip())
+        ready_event = self._listener_ready.get(route_key)
+        if ready_event is not None and not ready_event.is_set():
+            try:
+                await asyncio.wait_for(ready_event.wait(), timeout=timeout)
+            except asyncio.TimeoutError:
+                pass
+        return sub
+
     async def unsubscribe(self, sub: SseSubscriber) -> None:
         subs = self._channels.get(sub.channel)
         if subs is not None:
@@ -229,12 +404,86 @@ class SseChannelBroker:
                 self._scoped_subs.pop(route_key, None)
                 await self._cancel_listener(route_key)
 
+    async def _record_replay(self, envelope: SseEnvelope, payload: str) -> None:
+        redis = self._redis()
+        if _supports_replay(redis) and _is_connected(redis):
+            replay_key = self._replay_key(envelope.channel, envelope.scope)
+            try:
+                await redis.rpush_trim(  # type: ignore[attr-defined]
+                    replay_key,
+                    payload,
+                    max_len=_REPLAY_MAX_ITEMS,
+                    ex=_REPLAY_TTL_SEC,
+                )
+                return
+            except Exception as exc:
+                logger.debug(f"Redis replay write skipped for '{replay_key}': {exc}")
+        ring = self._local_replays.get((envelope.channel, envelope.scope))
+        if ring is None:
+            ring = deque(maxlen=_REPLAY_MAX_ITEMS)
+            self._local_replays[(envelope.channel, envelope.scope)] = ring
+        ring.append(payload)
+
+    async def _load_replay_raw(self, channel: str, scope: str) -> list[str]:
+        redis = self._redis()
+        if _supports_replay(redis) and _is_connected(redis):
+            replay_key = self._replay_key(channel, scope)
+            try:
+                rows = await redis.lrange(replay_key, 0, -1)  # type: ignore[attr-defined]
+                if rows:
+                    return rows
+            except Exception as exc:
+                logger.debug(f"Redis replay read skipped for '{replay_key}': {exc}")
+        ring = self._local_replays.get((channel, scope))
+        return list(ring) if ring else []
+
+    def _select_after_id(self, envelopes: list[SseEnvelope], clean_id: str) -> list[SseEnvelope]:
+        for idx, env in enumerate(envelopes):
+            if env.id == clean_id:
+                return envelopes[idx + 1 :]
+        if "-" not in clean_id:
+            return []
+        prefix = clean_id.split("-", 1)[0]
+        if not prefix.isdigit():
+            return []
+        last_ms = int(prefix)
+        return [
+            env for env in envelopes
+            if "-" in env.id and env.id.split("-", 1)[0].isdigit() and int(env.id.split("-", 1)[0]) > last_ms
+        ]
+
+    async def get_replay_after(
+        self,
+        channel: str,
+        scope: str,
+        last_event_id: str,
+        sources: frozenset[str] = frozenset(),
+    ) -> list[SseEnvelope]:
+        clean_id = last_event_id.strip()
+        if not clean_id:
+            return []
+        raw_items = await self._load_replay_raw(channel, scope)
+        if not raw_items:
+            return []
+        envelopes: list[SseEnvelope] = []
+        for raw in raw_items:
+            try:
+                envelopes.append(SseEnvelope.model_validate_json(raw))
+            except PydanticValidationError:
+                continue
+        after = self._select_after_id(envelopes, clean_id)
+        return [
+            env for env in after
+            if (not sources or env.source in sources) and (not scope or env.scope == scope)
+        ]
+
     async def publish(self, envelope: SseEnvelope) -> int:
         redis = self._redis()
         target_key = self._redis_channel(envelope.channel, envelope.scope)
         payload = envelope.model_dump_json()
-        if self.scoped_pubsub and self.sharded_pubsub and envelope.scope and hasattr(redis, "spublish"):
-            return await redis.spublish(target_key, payload)
+        await self._record_replay(envelope, payload)
+        if self.scoped_pubsub and self.sharded_pubsub and envelope.scope and _supports_shard(redis):
+            return await redis.spublish(target_key, payload)  # type: ignore[attr-defined]
         return await redis.publish(target_key, payload)
 
     def reset_for_start(self) -> None:

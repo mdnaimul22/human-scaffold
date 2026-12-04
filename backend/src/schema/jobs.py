@@ -68,3 +68,26 @@ class HealthResponse(BaseModel):
     status: str = "ok"
     active_jobs: int = 0
     version: str = "1.0.0"
+
+
+class WorkerHeartbeat(BaseModel):
+    node_id: str = Field(..., min_length=1, max_length=128)
+    pid: int = Field(..., gt=0)
+    hostname: str = Field(..., min_length=1, max_length=128)
+    enabled_pools: list[str] = Field(default_factory=list)
+    active_jobs: int = Field(default=0, ge=0)
+    pool_stats: dict[str, dict[str, int | bool | str]] = Field(default_factory=dict)
+    load_level: str = Field(default="normal")
+    gpu_health: str = Field(default="unavailable")
+    cpu_percent: float = Field(default=0.0, ge=0.0)
+    ram_percent: float = Field(default=0.0, ge=0.0)
+    available_ram_mb: int = Field(default=0, ge=0)
+    active_leases: int = Field(default=0, ge=0)
+    committed_threads: int = Field(default=0, ge=0)
+    committed_ram_mb: int = Field(default=0, ge=0)
+    committed_gpu_sess: int = Field(default=0, ge=0)
+    committed_vram_mb: int = Field(default=0, ge=0)
+    device_circuits: dict[str, str] = Field(default_factory=dict)
+    updated_at: float = Field(default=0.0, ge=0.0)
+
+    model_config = ConfigDict(extra="forbid")

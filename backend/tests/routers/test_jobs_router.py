@@ -54,11 +54,25 @@ class _DummyLease:
 class _DummyPermit:
     def __init__(self, job_id: str) -> None:
         self.lease = _DummyLease(job_id)
+        self.gpu_enabled = False
+        self.breaker_device_key = "gpu"
 
 
 class _FakeSystemManager:
     def __init__(self) -> None:
         self.permits: list[_DummyPermit] = []
+
+    def has_workload_profile(self, workload_type: str) -> bool:
+        return False
+
+    def get_capacity(self, workload_type: str, load_level: object = None) -> int:
+        return 4
+
+    def renew_leases(self, job_ids: set[str], ttl: float = 300.0) -> int:
+        return len(job_ids)
+
+    def reap_expired_leases(self) -> int:
+        return 0
 
     async def acquire_resource_permit(
         self,
@@ -145,7 +159,7 @@ async def test_jobs_router_auth_ownership_and_not_found() -> None:
     bus = _InMemoryBus()
     sse_mgr = SseManager(redis_client=bus)
     await sse_mgr.start()
-    jm = JobManager(system_manager=_FakeSystemManager(), journal_path="tmp/test_tmp/jobs_router_journal.json")
+    jm = JobManager(system_manager=_FakeSystemManager())
     rec = JobRecord("job_alice", "transcode", "127.0.0.1", user_id="usr_alice")
     rec.status = JobStatus.PROCESSING
     rec.progress = 42
@@ -232,7 +246,7 @@ async def test_jobs_router_cancel_active_job_releases_resources_and_is_idempoten
     sse_mgr = SseManager(redis_client=bus)
     await sse_mgr.start()
     fake_sys = _FakeSystemManager()
-    jm = JobManager(system_manager=fake_sys, journal_path="tmp/test_tmp/jobs_cancel_router_journal.json")
+    jm = JobManager(system_manager=fake_sys)
     started = asyncio.Event()
 
     async def _long_executor(cancel_event: asyncio.Event) -> str:
@@ -240,7 +254,10 @@ async def test_jobs_router_cancel_active_job_releases_resources_and_is_idempoten
         await cancel_event.wait()
         return ""
 
-    await jm.submit("job_run_1", "render", "127.0.0.1", _long_executor, user_id="usr_alice")
+    job_run = JobRecord("job_run_1", "render", "127.0.0.1", user_id="usr_alice")
+    jm._jobs["job_run_1"] = job_run
+    exec_task = asyncio.create_task(jm.worker.execute_job(job_run, _long_executor))
+    jm.control.register_task("job_run_1", exec_task)
     await asyncio.wait_for(started.wait(), timeout=3.0)
 
     app = _build_test_app(jm, sse_mgr)
@@ -262,10 +279,7 @@ async def test_jobs_router_cancel_active_job_releases_resources_and_is_idempoten
             assert data1["status"] == "canceled"
             assert data1["reason"] == "user_clicked_stop"
 
-            for _ in range(50):
-                if fake_sys.permits and fake_sys.permits[0].lease.released:
-                    break
-                await asyncio.sleep(0.02)
+            await asyncio.wait_for(exec_task, timeout=3.0)
             assert fake_sys.permits and fake_sys.permits[0].lease.released is True
 
             second = await client.post(
@@ -278,6 +292,9 @@ async def test_jobs_router_cancel_active_job_releases_resources_and_is_idempoten
             assert data2["already_terminal"] is True
             assert data2["status"] == "canceled"
     finally:
+        if not exec_task.done():
+            exec_task.cancel()
+        await asyncio.gather(exec_task, return_exceptions=True)
         await sse_mgr.stop()
 
 
@@ -290,9 +307,12 @@ async def test_jobs_router_events_streams_scoped_sse() -> None:
         "jobs",
         SseSourceSpec(name="progress", description="Job progress", event_types=["updated"]),
     )
-    jm = JobManager(system_manager=_FakeSystemManager(), journal_path="tmp/test_tmp/jobs_sse_router_journal.json")
+    jm = JobManager(system_manager=_FakeSystemManager())
     jm._jobs["job_alice"] = JobRecord("job_alice", "transcode", "127.0.0.1", user_id="usr_alice")
     jm._jobs["job_bob"] = JobRecord("job_bob", "transcode", "127.0.0.1", user_id="usr_bob")
+    done_job = JobRecord("job_done", "transcode", "127.0.0.1", user_id="usr_alice")
+    done_job.complete("tmp/done.bin")
+    jm._jobs["job_done"] = done_job
 
     app = _build_test_app(jm, sse_mgr)
     alice_token = create_token("usr_alice", tier="registered")
@@ -300,6 +320,16 @@ async def test_jobs_router_events_streams_scoped_sse() -> None:
     lines: list[str] = []
 
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # Late-connecting to an already completed job yields snapshot and closes cleanly without hanging!
+        done_lines: list[str] = []
+        async with client.stream("GET", f"/api/v1/jobs/job_done/events?token={alice_token}") as resp:
+            assert resp.status_code == 200
+            async for line in resp.aiter_lines():
+                done_lines.append(line)
+        done_events = _parse_sse(done_lines)
+        assert [ev.get("event") for ev in done_events] == ["connected", "snapshot"]
+        assert json.loads(done_events[1]["data"])["status"] == "complete"
+
         async def _consume() -> None:
             async with client.stream("GET", f"/api/v1/jobs/job_alice/events?token={alice_token}") as resp:
                 assert resp.status_code == 200
@@ -322,8 +352,8 @@ async def test_jobs_router_events_streams_scoped_sse() -> None:
         await asyncio.wait_for(consumer, timeout=5.0)
 
     events = _parse_sse(lines)
-    assert [ev.get("event") for ev in events] == ["connected", "progress.updated", "shutdown"]
-    payload = json.loads(events[1]["data"])
+    assert [ev.get("event") for ev in events] == ["connected", "snapshot", "progress.updated", "shutdown"]
+    payload = json.loads(events[2]["data"])
     assert payload["entity_id"] == "job_alice"
     assert payload["meta"] == {"pct": 75}
 
@@ -335,7 +365,7 @@ async def test_jobs_router_redis_state_prevents_idor_and_rejects_missing_events_
     bus = _InMemoryBus()
     sse_mgr = SseManager(redis_client=bus)
     await sse_mgr.start()
-    jm = JobManager(system_manager=_FakeSystemManager(), journal_path="tmp/test_tmp/jobs_router_journal.json")
+    jm = JobManager(system_manager=_FakeSystemManager())
 
     # Job exists only in Redis (e.g. evicted from local memory or running on another worker)
     alice_rec = JobRecord("job_redis_alice", "transcode", "127.0.0.1", user_id="usr_alice")
@@ -358,8 +388,7 @@ async def test_jobs_router_redis_state_prevents_idor_and_rejects_missing_events_
     transport = httpx.ASGITransport(app=app)
 
     try:
-        with patch("src.services.apps.jobs.get_redis_manager", return_value=_MockRedis()), \
-             patch("src.apps.jobs.manager.get_redis_manager", return_value=_MockRedis()):
+        with patch("src.apps.jobs.manager.get_redis_manager", return_value=_MockRedis()):
             async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
                 # Bob cannot access Alice's job stored only in Redis (IDOR blocked)
                 assert (

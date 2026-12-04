@@ -122,6 +122,22 @@ class LeaseTracker:
             lease_id = self._job_to_lease.get(job_id)
             return self._leases.get(lease_id) if lease_id else None
 
+    def renew_leases(self, job_ids: set[str], ttl: float = 300.0) -> int:
+        if not job_ids or ttl <= 0.0:
+            return 0
+        now = time.time()
+        renewed = 0
+        with self._lock:
+            for jid in job_ids:
+                lease_id = self._job_to_lease.get(jid)
+                if not lease_id:
+                    continue
+                lease = self._leases.get(lease_id)
+                if lease is not None and not lease.released:
+                    lease.expires_at = max(lease.expires_at, now + ttl)
+                    renewed += 1
+        return renewed
+
     def active_count(self) -> int:
         with self._lock:
             return len(self._leases)

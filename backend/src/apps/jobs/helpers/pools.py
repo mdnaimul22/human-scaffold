@@ -1,12 +1,10 @@
 from __future__ import annotations
-import asyncio
-import concurrent.futures
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import AsyncGenerator, Optional
-from src.apps.system import SystemManager, TokenType
+from src.apps.system import SystemManager
 from src.config import Settings
-from src.helpers import AppError, RateLimitError
+from src.helpers import AppError
 
 POOL_IO = "io"
 POOL_COMPUTE = "compute"
@@ -14,7 +12,7 @@ POOL_ML = "ml"
 POOL_LIGHT = "light"
 ALL_POOLS: tuple[str, ...] = (POOL_IO, POOL_COMPUTE, POOL_ML, POOL_LIGHT)
 
-_WORKLOAD_TO_POOL: dict[str, str] = {
+_ALIAS_TO_POOL: dict[str, str] = {
     "io": POOL_IO,
     "network": POOL_IO,
     "download": POOL_IO,
@@ -25,21 +23,13 @@ _WORKLOAD_TO_POOL: dict[str, str] = {
     "encode": POOL_COMPUTE,
     "transcode": POOL_COMPUTE,
     "cpu": POOL_COMPUTE,
+    "gpu": POOL_COMPUTE,
     "ml": POOL_ML,
-    "gpu": POOL_ML,
     "inference": POOL_ML,
     "cuda": POOL_ML,
     "light": POOL_LIGHT,
     "background": POOL_LIGHT,
 }
-
-
-def _positive_int(value: int | float | str | None, default: int) -> int:
-    try:
-        val = int(value)
-        return val if val > 0 else default
-    except (TypeError, ValueError):
-        return default
 
 
 def parse_enabled_pools(raw: Optional[str]) -> frozenset[str]:
@@ -56,67 +46,38 @@ def resolve_worker_pool(
     workload_type: Optional[str],
     system_manager: Optional[SystemManager] = None,
 ) -> str:
-    """Resolve a workload name to an isolated worker pool without domain hardcoding."""
+    """Resolve workload name to stream pool using SystemManager's WorkloadProfile SSOT."""
     norm = (workload_type or "").strip().lower()
     if not norm:
         return POOL_IO
-    mapped = _WORKLOAD_TO_POOL.get(norm)
-    if mapped is not None:
-        return mapped
-    if system_manager is not None and hasattr(system_manager, "has_workload_profile"):
-        try:
-            if system_manager.has_workload_profile(norm):
-                profile = system_manager.get_workload_profile(norm)
-                tok = str(getattr(profile, "token_type", "")).lower()
-                if tok == TokenType.GPU.value:
-                    return POOL_ML
-                if tok == TokenType.HYBRID.value:
-                    return POOL_COMPUTE
-                if tok == TokenType.NETWORK.value:
-                    return POOL_IO
-        except Exception:
-            pass
-    return POOL_LIGHT
+    if system_manager is not None and system_manager.has_workload_profile(norm):
+        pool_name = system_manager.get_workload_profile(norm).stream_pool
+        if pool_name in ALL_POOLS:
+            return pool_name
+        return POOL_LIGHT
+    if norm in ALL_POOLS:
+        return norm
+    return _ALIAS_TO_POOL.get(norm, POOL_LIGHT)
 
 
 @dataclass
 class WorkerPoolState:
-    """Isolated runtime state, semaphores, and counters for a single worker pool."""
+    """Per-pool enablement and execution counters; concurrency is owned by SystemManager."""
 
     name: str
     enabled: bool
-    max_concurrent: int
-    max_queue_depth: int
-    exec_sem: asyncio.Semaphore
-    queue_sem: asyncio.Semaphore
     active: int = 0
-    queued: int = 0
     completed: int = 0
     failed: int = 0
     rejected: int = 0
-    _thread_pool: Optional[concurrent.futures.ThreadPoolExecutor] = field(default=None, repr=False)
 
-    def get_executor(self) -> concurrent.futures.ThreadPoolExecutor:
-        if self._thread_pool is None:
-            self._thread_pool = concurrent.futures.ThreadPoolExecutor(
-                max_workers=max(1, self.max_concurrent),
-                thread_name_prefix=f"pool-{self.name}",
-            )
-        return self._thread_pool
-
-    def shutdown_executor(self) -> None:
-        if self._thread_pool is not None:
-            self._thread_pool.shutdown(wait=False)
-            self._thread_pool = None
-
-    def to_stats(self) -> dict[str, int | bool | str]:
+    def to_stats(self, max_concurrent: int = 0) -> dict[str, int | bool | str]:
         return {
             "pool": self.name,
             "enabled": self.enabled,
             "active": self.active,
-            "queued": self.queued,
-            "max_concurrent": self.max_concurrent,
-            "max_queue_depth": self.max_queue_depth,
+            "max_concurrent": max_concurrent,
+            "max_queue_depth": Settings.MAX_QUEUE_DEPTH,
             "completed": self.completed,
             "failed": self.failed,
             "rejected": self.rejected,
@@ -124,7 +85,7 @@ class WorkerPoolState:
 
 
 class WorkerPoolRegistry:
-    """Manages isolated io, compute, ml, and light worker pools."""
+    """Tracks enabled stream pools and per-pool stats without local semaphore gating."""
 
     def __init__(
         self,
@@ -132,25 +93,14 @@ class WorkerPoolRegistry:
         enabled_pools: Optional[str] = None,
     ) -> None:
         self._system_manager = system_manager
-        raw_enabled = enabled_pools if enabled_pools is not None else getattr(Settings, "JOB_WORKER_POOLS", "*")
+        raw_enabled = enabled_pools if enabled_pools is not None else Settings.JOB_WORKER_POOLS
         enabled_set = parse_enabled_pools(raw_enabled)
-        queue_cap = _positive_int(Settings.MAX_QUEUE_DEPTH, 50)
-        capacities = {
-            POOL_IO: _positive_int(Settings.MAX_CONCURRENT_IO, 10),
-            POOL_COMPUTE: _positive_int(Settings.MAX_CONCURRENT_COMPUTE, 2),
-            POOL_ML: _positive_int(getattr(Settings, "MAX_CONCURRENT_ML", 2), 2),
-            POOL_LIGHT: _positive_int(Settings.MAX_CONCURRENT_LIGHT, 4),
-        }
         self._pools: dict[str, WorkerPoolState] = {
             name: WorkerPoolState(
                 name=name,
                 enabled=name in enabled_set,
-                max_concurrent=max_c,
-                max_queue_depth=queue_cap,
-                exec_sem=asyncio.Semaphore(max_c),
-                queue_sem=asyncio.Semaphore(queue_cap),
             )
-            for name, max_c in capacities.items()
+            for name in ALL_POOLS
         }
 
     def resolve_pool(self, workload_type: Optional[str]) -> str:
@@ -165,52 +115,49 @@ class WorkerPoolRegistry:
     def has_any_enabled_pool(self) -> bool:
         return any(pool.enabled for pool in self._pools.values())
 
+    def enabled_pool_names(self) -> tuple[str, ...]:
+        return tuple(name for name in ALL_POOLS if self._pools[name].enabled)
+
     def check_pool_capacity(self, workload_type: Optional[str]) -> str:
         pool_name = self.resolve_pool(workload_type)
         pool = self.get_pool(pool_name)
         if not pool.enabled:
             pool.rejected += 1
             raise AppError(f"Worker pool '{pool_name}' is disabled on this node", status_code=503)
-        if not pool.queue_sem._value:
-            pool.rejected += 1
-            raise RateLimitError(
-                f"Worker pool '{pool_name}' queue full ({pool.max_queue_depth} max). Try later."
-            )
         return pool_name
+
+    def _pool_capacity(self, pool_name: str) -> int:
+        if not self.get_pool(pool_name).enabled:
+            return 0
+        if self._system_manager is not None:
+            return self._system_manager.get_capacity(pool_name)
+        return 1
 
     @asynccontextmanager
     async def acquire_slot(self, workload_type: Optional[str]) -> AsyncGenerator[WorkerPoolState, None]:
+        """Track pool metrics around execution; SystemManager governs hardware concurrency."""
         pool_name = self.resolve_pool(workload_type)
         pool = self.get_pool(pool_name)
         if not pool.enabled:
             pool.rejected += 1
             raise AppError(f"Worker pool '{pool_name}' is disabled on this node", status_code=503)
-        async with pool.queue_sem:
-            pool.queued += 1
-            entered_exec = False
-            try:
-                async with pool.exec_sem:
-                    pool.queued = max(0, pool.queued - 1)
-                    entered_exec = True
-                    pool.active += 1
-                    succeeded = False
-                    try:
-                        yield pool
-                        succeeded = True
-                    finally:
-                        pool.active = max(0, pool.active - 1)
-                        if succeeded:
-                            pool.completed += 1
-                        else:
-                            pool.failed += 1
-            except BaseException:
-                if not entered_exec:
-                    pool.queued = max(0, pool.queued - 1)
-                raise
+        pool.active += 1
+        succeeded = False
+        try:
+            yield pool
+            succeeded = True
+        finally:
+            pool.active = max(0, pool.active - 1)
+            if succeeded:
+                pool.completed += 1
+            else:
+                pool.failed += 1
 
     def snapshot(self) -> dict[str, dict[str, int | bool | str]]:
-        return {name: pool.to_stats() for name, pool in self._pools.items()}
+        return {
+            name: pool.to_stats(max_concurrent=self._pool_capacity(name))
+            for name, pool in self._pools.items()
+        }
 
     def shutdown(self) -> None:
-        for pool in self._pools.values():
-            pool.shutdown_executor()
+        return None

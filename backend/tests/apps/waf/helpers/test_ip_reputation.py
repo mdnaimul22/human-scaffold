@@ -68,3 +68,27 @@ def test_cleanup_expired(sandbox_dir: str):
     expired, _ = mgr.cleanup_expired()
     assert expired == 1
     assert mgr.is_banned(ip) is False
+
+
+def test_non_endpoint_probe_elevated_strikes(sandbox_dir: str):
+    mgr = IPReputationManager(storage_path=f"{sandbox_dir}/blacklist.json")
+    scanner_ip = "203.0.113.77"
+    assert mgr.non_endpoint_strikes == 2
+
+    banned = mgr.record_non_endpoint_probe(scanner_ip, "/hidden-panel")
+    assert banned is False
+    assert mgr._records[scanner_ip].strikes == 2
+
+    banned = mgr.record_non_endpoint_probe(scanner_ip, "/secret-api")
+    assert banned is True
+    assert mgr.is_banned(scanner_ip) is True
+    assert mgr._records[scanner_ip].strikes == 4
+
+
+def test_non_endpoint_flag_and_custom_strike_weight(sandbox_dir: str):
+    mgr = IPReputationManager(storage_path=f"{sandbox_dir}/blacklist.json", non_endpoint_strikes=3)
+    scanner_ip = "203.0.113.88"
+    banned = mgr.record_threat(scanner_ip, "rate_limit_exceeded", strikes=1, non_endpoint=True)
+    assert banned is True
+    assert mgr.is_banned(scanner_ip) is True
+    assert mgr._records[scanner_ip].strikes == 3

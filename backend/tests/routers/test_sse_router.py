@@ -128,10 +128,13 @@ async def test_sse_router_jwt_auth_and_end_to_end_stream() -> None:
         assert src_resp.status_code == 200
         assert [s["name"] for s in src_resp.json()] == ["created", "shipped"]
 
+        empty_scope = await client.get(f"/api/v1/events/orders/stream?sources=created&token={token}")
+        assert empty_scope.status_code == 403
+
         lines: list[str] = []
 
         async def _consume() -> None:
-            async with client.stream("GET", f"/api/v1/events/orders/stream?sources=created&token={token}") as resp:
+            async with client.stream("GET", f"/api/v1/events/orders/stream?sources=created&scope=usr_42&token={token}") as resp:
                 assert resp.status_code == 200
                 assert "text/event-stream" in resp.headers.get("content-type", "")
                 async for line in resp.aiter_lines():
@@ -145,8 +148,9 @@ async def test_sse_router_jwt_auth_and_end_to_end_stream() -> None:
                 break
             await asyncio.sleep(0.02)
 
-        await domain_stream.emit("shipped", "dispatched", entity_id="ord_skip")
-        await domain_stream.emit("created", "placed", entity_id="ord_101", scope="tenant_a", meta={"total": 99})
+        await domain_stream.emit("shipped", "dispatched", entity_id="ord_skip", scope="usr_42")
+        await domain_stream.emit("created", "placed", entity_id="ord_other", scope="usr_other")
+        await domain_stream.emit("created", "placed", entity_id="ord_101", scope="usr_42", meta={"total": 99})
         await asyncio.sleep(0.05)
         await mgr.stop()
         await asyncio.wait_for(consumer, timeout=5.0)
@@ -330,8 +334,8 @@ async def test_jobs_channel_ownership_guard_enforces_user_and_admin_access() -> 
 
         alice_events = _parse_sse(lines_alice)
         admin_events = _parse_sse(lines_admin)
-        assert [ev.get("event") for ev in alice_events] == ["connected", "progress.updated", "shutdown"]
-        assert json.loads(alice_events[1]["data"])["entity_id"] == "job_alice"
+        assert [ev.get("event") for ev in alice_events] == ["connected", "snapshot", "progress.updated", "shutdown"]
+        assert json.loads(alice_events[2]["data"])["entity_id"] == "job_alice"
 
         assert [ev.get("event") for ev in admin_events] == [
             "connected", "progress.updated", "progress.updated", "shutdown"

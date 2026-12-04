@@ -1,5 +1,7 @@
 from __future__ import annotations
 import asyncio
+from collections.abc import Awaitable, Callable
+import inspect
 import json
 import re
 import threading
@@ -7,17 +9,25 @@ import time
 import uuid
 from typing import AsyncGenerator, Optional
 import anyio
-from pydantic import ValidationError as PydanticValidationError
+from pydantic import JsonValue, ValidationError as PydanticValidationError
 from sse_starlette import EventSourceResponse, JSONServerSentEvent
 from starlette.requests import Request
 from src.config import Settings, exists, read_json, setup_logger
 from src.helpers import NotFoundError, ValidationError, get_now_iso
 from src.apps.sse.helpers import SseChannelBroker, SseRedisClient, SseSubscriber
-from src.apps.sse.schema import SseChannelSpec, SseChannelsConfig, SseEnvelope, SseSourceSpec, SseStats
+from src.apps.sse.schema import (
+    SseChannelSpec,
+    SseChannelsConfig,
+    SseEnvelope,
+    SseSnapshot,
+    SseSourceSpec,
+    SseStats,
+)
 
 logger = setup_logger(Settings.LOG_DIR / "sse.log", name="apps.sse.manager")
 _CHANNEL_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 _SSE_HEADERS: dict[str, str] = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+SnapshotLoader = Callable[[str, str], Awaitable[Optional[SseSnapshot]] | Optional[SseSnapshot]]
 
 
 class SseManager:
@@ -43,6 +53,7 @@ class SseManager:
         )
         self._sources: dict[str, dict[str, SseSourceSpec]] = {}
         self._public_channels: set[str] = set()
+        self._snapshot_loaders: dict[str, SnapshotLoader] = {}
         self._shutdown_events: set[anyio.Event] = set()
         self._running: bool = False
 
@@ -65,6 +76,10 @@ class SseManager:
             raise ValidationError(f"Invalid SSE channel: '{channel}'")
         return clean
 
+    def has_channel(self, channel: str) -> bool:
+        clean = channel.strip().lower()
+        return clean in self._sources or clean in self._public_channels
+
     def set_public(self, channel: str, public: bool = True) -> None:
         ch = self._validate_channel(channel)
         if public:
@@ -75,6 +90,10 @@ class SseManager:
     def is_public(self, channel: str) -> bool:
         ch = self._validate_channel(channel)
         return ch in self._public_channels
+
+    def register_snapshot(self, channel: str, loader: SnapshotLoader) -> None:
+        ch = self._validate_channel(channel)
+        self._snapshot_loaders[ch] = loader
 
     def load_channels_file(self, config_path: Optional[str] = None) -> list[SseChannelSpec]:
         target = config_path if config_path is not None else Settings.SSE_CHANNELS_FILE
@@ -151,22 +170,32 @@ class SseManager:
         entity_id: str = "",
         scope: str = "",
         meta: Optional[dict[str, str | int | float | bool]] = None,
+        payload: Optional[dict[str, JsonValue]] = None,
     ) -> SseEnvelope:
         ch = self._validate_channel(channel)
         src = source.strip().lower()
+        clean_event = event_type.strip()
         registered = self._sources.get(ch)
-        if registered and src not in registered:
-            raise ValidationError(f"Unregistered SSE source '{src}' for channel '{ch}'")
-        envelope = SseEnvelope(
-            id=f"{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}",
-            channel=ch,
-            source=src,
-            event_type=event_type.strip(),
-            entity_id=entity_id.strip(),
-            scope=scope.strip(),
-            ts=get_now_iso(),
-            meta=meta or {},
-        )
+        if registered:
+            spec = registered.get(src)
+            if spec is None:
+                raise ValidationError(f"Unregistered SSE source '{src}' for channel '{ch}'")
+            if spec.event_types and clean_event not in spec.event_types:
+                raise ValidationError(f"Unregistered SSE event_type '{clean_event}' for '{ch}:{src}'")
+        try:
+            envelope = SseEnvelope(
+                id=f"{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}",
+                channel=ch,
+                source=src,
+                event_type=clean_event,
+                entity_id=entity_id.strip(),
+                scope=scope.strip(),
+                ts=get_now_iso(),
+                meta=meta or {},
+                payload=payload or {},
+            )
+        except PydanticValidationError as exc:
+            raise ValidationError(f"Invalid SSE envelope payload: {exc}") from exc
         await self._broker.publish(envelope)
         return envelope
 
@@ -188,12 +217,27 @@ class SseManager:
             await asyncio.gather(queue_task, shutdown_task, return_exceptions=True)
             raise
 
+    async def _resolve_snapshot(
+        self,
+        ch: str,
+        scope: str,
+        initial_snapshot: Optional[SseSnapshot],
+    ) -> Optional[SseSnapshot]:
+        if initial_snapshot is not None:
+            return initial_snapshot
+        loader = self._snapshot_loaders.get(ch)
+        if loader is None:
+            return None
+        result = loader(ch, scope)
+        return await result if inspect.isawaitable(result) else result
+
     def create_response(
         self,
         request: Request,
         channel: str,
         sources: Optional[list[str]] = None,
         scope: str = "",
+        initial_snapshot: Optional[SseSnapshot] = None,
     ) -> EventSourceResponse:
         ch = self._validate_channel(channel)
         if ch not in self._sources and ch not in self._public_channels:
@@ -201,15 +245,40 @@ class SseManager:
         filter_sources = self._resolve_filter_sources(ch, sources)
         self._broker.check_capacity()
         shutdown_ev = anyio.Event()
+        clean_scope = scope.strip()
+        last_event_id = request.headers.get("last-event-id", "").strip()
 
         async def _stream() -> AsyncGenerator[JSONServerSentEvent, None]:
-            sub = self._broker.subscribe(ch, sources=filter_sources, scope=scope.strip())
+            sub = await self._broker.subscribe_ready(ch, sources=filter_sources, scope=clean_scope)
             self._shutdown_events.add(shutdown_ev)
+            sent_ids: set[str] = set()
             try:
                 yield JSONServerSentEvent(
                     event="connected",
-                    data={"channel": ch, "sources": sorted(filter_sources), "scope": scope.strip(), "ts": get_now_iso()},
+                    data={"channel": ch, "sources": sorted(filter_sources), "scope": clean_scope, "ts": get_now_iso()},
                 )
+                if last_event_id:
+                    missed = await self._broker.get_replay_after(
+                        ch, clean_scope, last_event_id, sources=filter_sources
+                    )
+                    for env in missed:
+                        sent_ids.add(env.id)
+                        yield JSONServerSentEvent(
+                            id=env.id,
+                            event=f"{env.source}.{env.event_type}",
+                            data=env.model_dump(),
+                        )
+                    snap = await self._resolve_snapshot(ch, clean_scope, initial_snapshot)
+                    if snap is not None and snap.terminal and not missed:
+                        yield JSONServerSentEvent(event=snap.event, data=snap.data)
+                        return
+                else:
+                    snap = await self._resolve_snapshot(ch, clean_scope, initial_snapshot)
+                    if snap is not None:
+                        yield JSONServerSentEvent(event=snap.event, data=snap.data)
+                        if snap.terminal:
+                            return
+
                 while not shutdown_ev.is_set():
                     if await request.is_disconnected():
                         break
@@ -220,6 +289,8 @@ class SseManager:
                             data={"channel": ch, "reason": "server_shutdown", "ts": get_now_iso()},
                         )
                         break
+                    if envelope.id in sent_ids:
+                        continue
                     yield JSONServerSentEvent(
                         id=envelope.id,
                         event=f"{envelope.source}.{envelope.event_type}",

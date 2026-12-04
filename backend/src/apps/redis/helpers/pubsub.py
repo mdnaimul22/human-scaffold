@@ -1,6 +1,6 @@
 from __future__ import annotations
 import asyncio
-from typing import AsyncGenerator
+from typing import AsyncGenerator, Optional
 from src.config import Settings, setup_logger
 from src.helpers import ExternalServiceError
 from .pool import RedisPool
@@ -20,12 +20,19 @@ class RedisPubSub:
         except Exception as exc:
             raise ExternalServiceError("Redis", f"Redis publish failed on '{channel}': {exc}") from exc
 
-    async def subscribe(self, channel: str) -> AsyncGenerator[str, None]:
+    async def subscribe(
+        self,
+        channel: str,
+        *,
+        ready_event: Optional[asyncio.Event] = None,
+    ) -> AsyncGenerator[str, None]:
         client = self._pool.require_client()
         qualified = self._pool.qualify(channel)
         pubsub = client.pubsub()
         try:
             await pubsub.subscribe(qualified)
+            if ready_event is not None:
+                ready_event.set()
             while True:
                 msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
                 if msg and msg.get("type") == "message":
@@ -44,12 +51,19 @@ class RedisPubSub:
             except Exception as close_err:
                 logger.debug(f"PubSub close error on '{channel}': {close_err}")
 
-    async def psubscribe(self, pattern: str) -> AsyncGenerator[tuple[str, str], None]:
+    async def psubscribe(
+        self,
+        pattern: str,
+        *,
+        ready_event: Optional[asyncio.Event] = None,
+    ) -> AsyncGenerator[tuple[str, str], None]:
         client = self._pool.require_client()
         qualified = self._pool.qualify(pattern)
         pubsub = client.pubsub()
         try:
             await pubsub.psubscribe(qualified)
+            if ready_event is not None:
+                ready_event.set()
             while True:
                 msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
                 if msg and msg.get("type") == "pmessage":
@@ -77,12 +91,19 @@ class RedisPubSub:
         except Exception as exc:
             raise ExternalServiceError("Redis", f"Redis spublish failed on '{channel}': {exc}") from exc
 
-    async def ssubscribe(self, channel: str) -> AsyncGenerator[str, None]:
+    async def ssubscribe(
+        self,
+        channel: str,
+        *,
+        ready_event: Optional[asyncio.Event] = None,
+    ) -> AsyncGenerator[str, None]:
         client = self._pool.require_client()
         qualified = self._pool.qualify(channel)
         pubsub = client.pubsub()
         try:
             await pubsub.ssubscribe(qualified)
+            if ready_event is not None:
+                ready_event.set()
             while True:
                 msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
                 if msg and msg.get("type") == "smessage":

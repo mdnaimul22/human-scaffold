@@ -40,7 +40,7 @@ async def list_channel_sources(
     response: Response,
     service: EventStreamService = Depends(get_sse_service),
 ) -> list[SseSourceSpec]:
-    await service.authorize_request(request, channel)
+    await service.authorize_request(request, channel, require_scope=False)
     _no_store(response)
     return service.list_sources(channel)
 
@@ -53,6 +53,6 @@ async def stream_channel_events(
     scope: str | None = None,
     service: EventStreamService = Depends(get_sse_service),
 ) -> EventSourceResponse:
-    enforced_scope = await service.authorize_request(request, channel, scope or "")
+    enforced_scope = await service.authorize_request(request, channel, scope or "", require_scope=True)
     selected = [s.strip() for s in sources.split(",") if s.strip()] if sources else None
     return service.create_stream(request, channel, sources=selected, scope=enforced_scope)

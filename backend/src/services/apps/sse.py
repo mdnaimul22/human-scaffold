@@ -1,17 +1,17 @@
 from __future__ import annotations
 import inspect
-import json
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Optional
+from pydantic import JsonValue
 from sse_starlette import EventSourceResponse
 from starlette.requests import Request
 from src.apps.auth import decode_token_claims
 from src.apps.jobs import JobManager, get_job_manager
-from src.apps.redis import get_redis_manager
-from src.apps.sse import SseEnvelope, SseManager, SseSourceSpec, SseStats, get_sse_manager
+from src.apps.sse import SseEnvelope, SseManager, SseSnapshot, SseSourceSpec, SseStats, get_sse_manager
 from src.apps.system import SystemManager, get_system_manager
 from src.config import Settings, setup_logger
 from src.helpers import AuthenticationError, NotFoundError, PermissionDeniedError
+from src.schema import JobStatus
 
 logger = setup_logger(Settings.LOG_DIR / "service.log", name="services.apps.sse")
 
@@ -19,28 +19,14 @@ ChannelGuard = Callable[[Request, str], Awaitable[Optional[str]] | Optional[str]
 
 _ACCESS_GUARDS: dict[str, ChannelGuard] = {}
 _PUBLIC_CHANNELS: set[str] = set()
-_SYSTEM_SSE_SOURCES: tuple[SseSourceSpec, ...] = (
-    SseSourceSpec(
-        name="load",
-        description="Host CPU/RAM load level transitions (normal, elevated, critical, emergency)",
-        event_types=["transition"],
-    ),
-    SseSourceSpec(
-        name="gpu",
-        description="GPU health state transitions and hardware anomalies",
-        event_types=["transition", "anomaly"],
-    ),
-    SseSourceSpec(
-        name="breaker",
-        description="Hardware device circuit breaker state transitions",
-        event_types=["opened", "half_open", "closed"],
-    ),
-    SseSourceSpec(
-        name="heartbeat",
-        description="Periodic system telemetry and lease commitment snapshots",
-        event_types=["snapshot"],
-    ),
-)
+_TERMINAL_STATUSES: frozenset[JobStatus] = frozenset({
+    JobStatus.COMPLETE,
+    JobStatus.CANCELED,
+    JobStatus.FAILED,
+    JobStatus.TIMEOUT,
+    JobStatus.TOMBSTONE,
+    JobStatus.PURGED,
+})
 
 
 def _extract_bearer_token(request: Request) -> Optional[str]:
@@ -108,7 +94,14 @@ class EventStreamService:
         clean = channel.strip().lower()
         return clean in _PUBLIC_CHANNELS or self._manager().is_public(clean)
 
-    async def authorize_request(self, request: Request, channel: str, scope: str = "") -> str:
+    async def authorize_request(
+        self,
+        request: Request,
+        channel: str,
+        scope: str = "",
+        *,
+        require_scope: bool = False,
+    ) -> str:
         clean = channel.strip().lower()
         clean_scope = scope.strip()
         guard = _ACCESS_GUARDS.get(clean)
@@ -122,7 +115,11 @@ class EventStreamService:
         if not token:
             raise AuthenticationError("Authentication required for SSE channel")
         claims = decode_token_claims(token, expected_type="access")
+        if not self._manager().has_channel(clean):
+            raise NotFoundError("SSE channel", clean)
         is_admin = claims.tier == "admin" or "admin" in claims.scopes or "*" in claims.scopes
+        if require_scope and not is_admin and not clean_scope:
+            raise PermissionDeniedError("Scope is required for non-admin subscribers")
         if clean_scope and not is_admin and clean_scope != claims.sub:
             raise PermissionDeniedError("Not authorized for requested SSE channel scope")
         return clean_scope
@@ -131,7 +128,22 @@ class EventStreamService:
         async def _guard(request: Request, scope: str) -> str:
             return await jobs_channel_guard(request, scope, job_manager=job_manager)
 
+        async def _snapshot(_channel: str, scope: str) -> Optional[SseSnapshot]:
+            clean_id = scope.strip()
+            if not clean_id:
+                return None
+            jm = job_manager if job_manager is not None else get_job_manager()
+            progress = await jm.get_progress(clean_id)
+            if progress is None:
+                return None
+            return SseSnapshot(
+                event="snapshot",
+                data=progress.model_dump(mode="json"),
+                terminal=progress.status in _TERMINAL_STATUSES,
+            )
+
         self.register_access_guard("jobs", _guard)
+        self._manager().register_snapshot("jobs", _snapshot)
 
     def register_system_guard(self) -> None:
         def _guard(request: Request, scope: str) -> str:
@@ -142,8 +154,7 @@ class EventStreamService:
     def bind_system_events(self, system_manager: Optional[SystemManager] = None) -> None:
         manager = self._manager()
         if not manager.list_sources("system").get("system"):
-            for spec in _SYSTEM_SSE_SOURCES:
-                manager.register_source("system", spec)
+            manager.load_channels_file()
         self.register_system_guard()
         sm = system_manager if system_manager is not None else get_system_manager()
 
@@ -179,6 +190,7 @@ class EventStreamService:
         entity_id: str = "",
         scope: str = "",
         meta: Optional[dict[str, str | int | float | bool]] = None,
+        payload: Optional[dict[str, JsonValue]] = None,
     ) -> Optional[SseEnvelope]:
         try:
             return await self._manager().publish(
@@ -188,6 +200,7 @@ class EventStreamService:
                 entity_id=entity_id,
                 scope=scope,
                 meta=meta,
+                payload=payload,
             )
         except Exception as exc:
             logger.warning(f"SSE emit skipped for '{channel}:{source}.{event_type}': {exc}")
@@ -199,8 +212,15 @@ class EventStreamService:
         channel: str,
         sources: Optional[list[str]] = None,
         scope: str = "",
+        initial_snapshot: Optional[SseSnapshot] = None,
     ) -> EventSourceResponse:
-        return self._manager().create_response(request, channel, sources=sources, scope=scope.strip())
+        return self._manager().create_response(
+            request,
+            channel,
+            sources=sources,
+            scope=scope.strip(),
+            initial_snapshot=initial_snapshot,
+        )
 
     def get_stats(self) -> SseStats:
         return self._manager().stats()
@@ -230,6 +250,7 @@ class ChannelEventStream:
         entity_id: str = "",
         scope: str = "",
         meta: Optional[dict[str, str | int | float | bool]] = None,
+        payload: Optional[dict[str, JsonValue]] = None,
     ) -> Optional[SseEnvelope]:
         return await self._service.emit(
             self.channel,
@@ -238,6 +259,7 @@ class ChannelEventStream:
             entity_id=entity_id,
             scope=scope,
             meta=meta,
+            payload=payload,
         )
 
     def create_stream(
@@ -245,27 +267,26 @@ class ChannelEventStream:
         request: Request,
         sources: Optional[list[str]] = None,
         scope: str = "",
+        initial_snapshot: Optional[SseSnapshot] = None,
     ) -> EventSourceResponse:
-        return self._service.create_stream(request, self.channel, sources=sources, scope=scope)
+        return self._service.create_stream(
+            request,
+            self.channel,
+            sources=sources,
+            scope=scope,
+            initial_snapshot=initial_snapshot,
+        )
 
 
 async def _lookup_job_owner(job_id: str, job_manager: Optional[JobManager] = None) -> tuple[bool, Optional[str]]:
     jm = job_manager if job_manager is not None else get_job_manager()
-    job = jm.get(job_id)
-    if job is not None:
-        return True, job.user_id
-    redis = get_redis_manager()
-    if not redis.connected:
+    progress = await jm.get_progress(job_id)
+    if progress is None:
         return False, None
-    raw = await redis.get(f"job:state:{job_id}")
-    if raw is None:
-        return False, None
-    try:
-        parsed = json.loads(raw)
-    except (json.JSONDecodeError, ValueError):
-        return True, None
-    meta = parsed.get("metadata")
-    owner_val = parsed.get("user_id") or (meta.get("user_id") if type(meta) is dict else None)
+    if progress.user_id:
+        return True, progress.user_id
+    meta = progress.metadata
+    owner_val = meta.get("user_id") if type(meta) is dict else None
     return True, (str(owner_val) if owner_val else None)
 
 
@@ -313,6 +334,7 @@ __all__ = [
     "ChannelGuard",
     "EventStreamService",
     "SseEnvelope",
+    "SseSnapshot",
     "SseSourceSpec",
     "SseStats",
     "clear_sse_guards",

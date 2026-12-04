@@ -209,6 +209,10 @@ class DatabaseManager:
         return self.session_factory
 
     @property
+    def is_initialized(self) -> bool:
+        return self._session_factory is not None
+
+    @property
     def engine(self) -> AsyncEngine:
         if self._engine is None:
             raise ExternalServiceError("database", "Database engine not initialized")

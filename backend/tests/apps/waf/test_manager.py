@@ -74,3 +74,38 @@ def test_waf_manager_is_allowed_path():
     assert waf.is_allowed_path("/custom/app") is True
     assert waf.is_allowed_path("/health") is True
     assert waf.is_allowed_path("/unregistered/route") is False
+
+
+@pytest.mark.asyncio
+async def test_waf_manager_non_endpoint_probe_bans_in_two_hits():
+    waf = WAFManager()
+    scanner_ip = "198.51.100.42"
+
+    res1 = await waf.inspect(scanner_ip, "/scanner/probe-1")
+    assert res1.decision == "allow"
+    assert waf.is_banned(scanner_ip) is False
+    assert waf._reputation._records[scanner_ip].strikes == 2
+
+    res2 = await waf.inspect(scanner_ip, "/scanner/probe-2")
+    assert res2.decision == "block"
+    assert res2.reason == "unwhitelisted_path_banned"
+    assert waf.is_banned(scanner_ip) is True
+
+    res3 = await waf.inspect(scanner_ip, "/api/v1/tools")
+    assert res3.decision == "block"
+    assert res3.reason == "ip_banned"
+
+
+@pytest.mark.asyncio
+async def test_waf_manager_rate_limit_applies_higher_strikes_on_non_endpoint():
+    waf = WAFManager()
+    ip_endpoint = "198.51.100.51"
+    ip_non_endpoint = "198.51.100.52"
+
+    for _ in range(151):
+        await waf.inspect(ip_endpoint, "/api/v1/tools")
+    for _ in range(151):
+        await waf.inspect(ip_non_endpoint, "/unknown/path")
+
+    assert waf._reputation._records[ip_endpoint].strikes == 1
+    assert waf.is_banned(ip_non_endpoint) is True

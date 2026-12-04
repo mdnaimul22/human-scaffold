@@ -1,167 +1,36 @@
 from __future__ import annotations
 import asyncio
 from collections import deque
-import threading
 import time
-from dataclasses import dataclass, field
-from typing import Optional, Protocol, Union
-from src.config import Settings, exists, read_json, setup_logger, write_json
+from typing import Optional
+from sqlalchemy.exc import SQLAlchemyError
+from src.config import Settings, setup_logger
+from src.db import JobRepository, get_db_manager
 from src.schema import JobProgress, JobStatus
-from src.helpers import AppError, sanitize_client_error, sanitize_client_path
+from src.helpers import (
+    AppError,
+    ExternalServiceError,
+    retry_async_on_failure,
+    sanitize_client_error,
+    sanitize_client_path,
+)
 from src.apps.redis import get_redis_manager
 from src.apps.sse import get_sse_manager
 
 logger = setup_logger(Settings.LOG_DIR / "jobs.log", name="jobs.journal")
 
-@dataclass
-class RecoveryPlan:
-    completed: list[str] = field(default_factory=list)
-    in_flight: list[str] = field(default_factory=list)
-    failed: list[str] = field(default_factory=list)
-    corrupt: list[str] = field(default_factory=list)
-
-class StatusHolder(Protocol):
-    status: JobStatus | str
-
-RecordSource = Union[dict[str, str], StatusHolder]
-
-def _extract_status(rec: RecordSource) -> Optional[str]:
-    match rec:
-        case dict() as d:
-            val = d.get("status")
-            return str(val) if val else None
-        case JobRecord() as job:
-            return job.status.value
-        case StatusHolder() as holder:
-            raw = holder.status
-            match raw:
-                case JobStatus() as st:
-                    return st.value
-                case str() as s:
-                    return s
-                case _:
-                    return str(raw) if raw else None
-        case _:
-            return None
-
-def _classify_record(jid: str, rec: RecordSource, plan: RecoveryPlan) -> None:
-    status_val = _extract_status(rec)
-    if not status_val:
-        plan.corrupt.append(jid)
-        return
-    if status_val == "complete":
-        plan.completed.append(jid)
-        return
-    if status_val in ("failed", "timeout", "tombstone", "purged"):
-        plan.failed.append(jid)
-        return
-    if status_val in ("received", "validated", "queued", "leasing", "processing", "draining", "committing"):
-        plan.in_flight.append(jid)
-        return
-    plan.corrupt.append(jid)
-
-def plan_recovery(records: dict) -> RecoveryPlan:
-    plan = RecoveryPlan()
-    for jid, rec in records.items():
-        _classify_record(str(jid), rec, plan)
-    return plan
-
-class JobJournalStore:
-    def __init__(self, journal_path: str = "data/jobs_journal.json") -> None:
-        self.journal_path = journal_path
-        self._dirty = False
-        self._cache: dict[str, dict] = {}
-        self._loaded = False
-        self._lock = threading.Lock()
-        self._flush_scheduled = False
-        self._flush_in_progress = False
-
-    def load_records(self) -> dict[str, dict]:
-        if not exists(self.journal_path):
-            return {}
-        try:
-            raw = read_json(self.journal_path)
-            match raw:
-                case dict() as d:
-                    with self._lock:
-                        self._cache = dict(d)
-                        self._loaded = True
-                        return dict(d)
-                case _:
-                    return {}
-        except Exception as e:
-            logger.warning(f"Failed to read job journal '{self.journal_path}': {e}")
-        return {}
-
-    def stage_record(self, record_dict: dict) -> None:
-        jid = str(record_dict.get("job_id", ""))
-        if not jid:
-            return
-        with self._lock:
-            self._cache[jid] = record_dict
-            self._dirty = True
-
-    def save_record_sync(self, record_dict: dict) -> None:
-        self.stage_record(record_dict)
-        self.flush()
-
-    def remove_record(self, job_id: str) -> None:
-        with self._lock:
-            existed = job_id in self._cache
-            if existed:
-                self._cache.pop(job_id, None)
-                self._dirty = True
-        if existed:
-            self.flush()
-
-    def schedule_async_flush(self, loop: asyncio.AbstractEventLoop) -> None:
-        if self._flush_scheduled or not loop.is_running():
-            return
-        self._flush_scheduled = True
-        loop.create_task(self._coalesced_flush())
-
-    async def _coalesced_flush(self) -> None:
-        self._flush_scheduled = False
-        if self._flush_in_progress:
-            return
-        self._flush_in_progress = True
-        try:
-            while self._dirty:
-                await asyncio.to_thread(self.flush)
-        finally:
-            self._flush_in_progress = False
-
-    def flush(self) -> None:
-        with self._lock:
-            if not self._dirty:
-                return
-            if len(self._cache) > 500:
-                sorted_keys = sorted(
-                    self._cache.keys(),
-                    key=lambda k: float(self._cache[k].get("saved_at", 0) or 0),
-                )
-                for k in sorted_keys[: len(self._cache) - 500]:
-                    if self._cache[k].get("status") in ("complete", "failed", "tombstone", "purged"):
-                        self._cache.pop(k, None)
-            snapshot = dict(self._cache)
-            self._dirty = False
-        try:
-            write_json(self.journal_path, snapshot)
-        except Exception as e:
-            with self._lock:
-                self._dirty = True
-            logger.error(f"Failed to flush job journal: {e}")
 
 class JobRecord:
-    _journal_store: Optional[JobJournalStore] = None
     __slots__ = (
         "job_id",
         "service_type",
+        "workload_type",
         "status",
         "progress",
         "message",
         "created_at",
         "started_at",
+        "_started_mono",
         "completed_at",
         "output_path",
         "error",
@@ -189,14 +58,17 @@ class JobRecord:
         client_ip: str,
         user_id: Optional[str] = None,
         tier: Optional[str] = None,
+        workload_type: str = "io",
     ) -> None:
         self.job_id = job_id
         self.service_type = service_type
+        self.workload_type = workload_type
         self.status = JobStatus.RECEIVED
         self.progress = 0
         self.message = "Job received"
-        self.created_at = time.monotonic()
+        self.created_at = time.time()
         self.started_at: Optional[float] = None
+        self._started_mono: Optional[float] = None
         self.completed_at: Optional[float] = None
         self.output_path: Optional[str] = None
         self.error: Optional[str] = None
@@ -211,7 +83,7 @@ class JobRecord:
         self.cancel_event = asyncio.Event()
         self._update_count = 0
         self._cancelled = False
-        self._dispatch_queue: deque[tuple[str, str, str, int, str, str]] = deque()
+        self._dispatch_queue: deque[tuple[str, str, str, int, str, str, bool]] = deque()
         self._dispatch_task: Optional[asyncio.Task[None]] = None
         self._last_persisted_status: Optional[JobStatus] = None
         try:
@@ -263,7 +135,7 @@ class JobRecord:
         self.progress = 100
         self.message = "Complete"
         self.output_path = output_path
-        self.completed_at = time.monotonic()
+        self.completed_at = time.time()
         self._update_count += 1
         self._signal()
 
@@ -293,7 +165,7 @@ class JobRecord:
         self.status = JobStatus.FAILED
         self.message = sanitized
         self.error = sanitized
-        self.completed_at = time.monotonic()
+        self.completed_at = time.time()
         self._update_count += 1
         logger.error(
             f"Job {self.job_id} failed: {sanitized}",
@@ -316,7 +188,7 @@ class JobRecord:
         self.status = JobStatus.CANCELED
         self.message = "Job canceled by user" if clean_reason == "user_requested" else f"Job canceled: {clean_reason}"
         self.error = self.message
-        self.completed_at = time.monotonic()
+        self.completed_at = time.time()
         self._update_count += 1
         self._signal()
 
@@ -368,16 +240,70 @@ class JobRecord:
         except Exception as exc:
             logger.debug(f"Job SSE emit skipped for {self.job_id}: {exc}")
 
+    @retry_async_on_failure(
+        max_attempts=3,
+        initial_wait=0.05,
+        max_wait=0.3,
+        retryable=(SQLAlchemyError, ConnectionError, TimeoutError, OSError, ExternalServiceError),
+    )
+    async def _upsert_db_row(self, prog: JobProgress) -> None:
+        db = get_db_manager()
+        async with db.session_scope() as session:
+            await JobRepository(session).upsert_state(
+                job_id=self.job_id,
+                service_type=self.service_type,
+                workload_type=self.workload_type,
+                client_ip=self.client_ip,
+                user_id=self.user_id,
+                tier=self.tier,
+                status=self.status.value,
+                progress=self.progress,
+                message=prog.message,
+                output_path=self.output_path,
+                artifact_url=prog.artifact_url,
+                error=prog.error,
+                diagnostic_error=self.diagnostic_error,
+                metadata=prog.metadata,
+                generation_id=self.generation_id,
+                tombstone_until=self.tombstone_until,
+                created_at=self.created_at,
+                started_at=self.started_at,
+                completed_at=self.completed_at,
+            )
+
+    async def sync_db(self) -> None:
+        db = get_db_manager()
+        if not db.is_initialized:
+            return
+        prog = self.to_progress()
+        try:
+            await self._upsert_db_row(prog)
+        except Exception as exc:
+            logger.error(f"DB job state sync failed for {self.job_id}: {exc}")
+            raise
+
+    async def flush_dispatch(self) -> None:
+        task = self._dispatch_task
+        if task is not None and not task.done():
+            await task
+        if self._dispatch_queue:
+            await self._drain_dispatch()
+
     async def _drain_dispatch(self) -> None:
         redis = get_redis_manager()
         while self._dispatch_queue:
-            payload, source, event_type, progress, status_val, message = self._dispatch_queue.popleft()
+            payload, source, event_type, progress, status_val, message, is_lifecycle = self._dispatch_queue.popleft()
             if redis.connected:
                 try:
                     await redis.set_val(f"job:state:{self.job_id}", payload, ex=3600)
                 except Exception as exc:
                     logger.debug(f"Redis job state update skipped for {self.job_id}: {exc}")
                 await self._emit_sse_update(source, event_type, progress, status_val, message)
+            if is_lifecycle and get_db_manager().is_initialized:
+                try:
+                    await self.sync_db()
+                except Exception as exc:
+                    logger.debug(f"DB lifecycle sync skipped for {self.job_id}: {exc}")
 
     def _signal(self) -> None:
         current_loop = None
@@ -395,7 +321,8 @@ class JobRecord:
 
         loop = current_loop or self._loop
         redis = get_redis_manager()
-        if redis.connected and loop and loop.is_running():
+        db_ready = get_db_manager().is_initialized
+        if (redis.connected or db_ready) and loop and loop.is_running():
             payload = self.to_progress().model_dump_json()
             is_lifecycle = self.status in (
                 JobStatus.QUEUED,
@@ -408,7 +335,7 @@ class JobRecord:
             )
             source = "lifecycle" if is_lifecycle else "progress"
             event_type = self.status.value if is_lifecycle else "updated"
-            item = (payload, source, event_type, self.progress, self.status.value, self.message)
+            item = (payload, source, event_type, self.progress, self.status.value, self.message, is_lifecycle)
             if current_loop is loop:
                 self._dispatch_queue.append(item)
                 if self._dispatch_task is None or self._dispatch_task.done():
@@ -419,21 +346,6 @@ class JobRecord:
                     if self._dispatch_task is None or self._dispatch_task.done():
                         self._dispatch_task = loop.create_task(self._drain_dispatch())
                 loop.call_soon_threadsafe(_enqueue_and_start)
-
-        if JobRecord._journal_store is not None:
-            try:
-                store = JobRecord._journal_store
-                store.stage_record(self.to_dict())
-                status_changed = self._last_persisted_status != self.status
-                if status_changed:
-                    self._last_persisted_status = self.status
-                    if loop and loop.is_running():
-                        if current_loop is loop:
-                            store.schedule_async_flush(loop)
-                        else:
-                            loop.call_soon_threadsafe(store.schedule_async_flush, loop)
-            except Exception as j_err:
-                logger.debug(f"Journal stage failed: {j_err}")
 
     def to_dict(self) -> dict[str, str | int | float | dict | None]:
         safe_meta: dict = {}
@@ -452,6 +364,7 @@ class JobRecord:
         return {
             "job_id": self.job_id,
             "service_type": self.service_type,
+            "workload_type": self.workload_type,
             "status": self.status.value,
             "progress": self.progress,
             "message": self.message,
@@ -487,6 +400,7 @@ class JobRecord:
             client_ip=str(data.get("client_ip", "127.0.0.1")),
             user_id=str(data["user_id"]) if data.get("user_id") else None,
             tier=tier_val or None,
+            workload_type=str(data.get("workload_type", "io") or "io"),
         )
         status_str = str(data.get("status", "received"))
         try:
@@ -498,6 +412,12 @@ class JobRecord:
         job.output_path = str(data["output_path"]) if data.get("output_path") else None
         job.error = str(data["error"]) if data.get("error") else None
         job.diagnostic_error = str(data["diagnostic_error"]) if data.get("diagnostic_error") else None
+        if data.get("created_at"):
+            job.created_at = float(data["created_at"])
+        if data.get("started_at"):
+            job.started_at = float(data["started_at"])
+        if data.get("completed_at"):
+            job.completed_at = float(data["completed_at"])
         match raw_meta:
             case dict() as meta_dict:
                 job.metadata = dict(meta_dict)

@@ -845,6 +845,9 @@ class SystemManager:
         async with self.governor.lease(workload_type, job_id, user_tier=user_tier, timeout=timeout, ttl=ttl) as active_lease:
             yield active_lease
 
+    def renew_leases(self, job_ids: set[str], ttl: float = 300.0) -> int:
+        return self.governor.renew_leases(job_ids, ttl=ttl)
+
     def reap_expired_leases(self) -> int:
         return self.governor.reap_expired_leases()
 

@@ -41,6 +41,9 @@ async def _resolve_principal(
     uid_str = str(user.id)
     identity = await IdentityRepository(session).find_for_user(uid_str, "google")
     provider_token = decrypt_secret(identity.access_token_enc) if identity is not None else None
+    # Release the pooled connection now; otherwise it stays checked out for the whole request
+    # and nested session_scope() calls (e.g. jobs.submit) deadlock the pool under concurrency.
+    await session.commit()
     if request is not None:
         request.state.user_id = uid_str
     set_telemetry(user_id=uid_str)

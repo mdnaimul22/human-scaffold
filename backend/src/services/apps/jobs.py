@@ -1,19 +1,29 @@
 from __future__ import annotations
-import json
 from typing import Optional
 from sse_starlette import EventSourceResponse
 from starlette.requests import Request
 from src.apps.jobs import JobManager, get_job_manager
-from src.apps.redis import get_redis_manager
+from src.apps.sse import SseSnapshot
 from src.config import Settings, setup_logger
 from src.helpers import NotFoundError, PermissionDeniedError, ValidationError
-from src.schema import JobCancelResult, JobProgress
+from src.schema import JobCancelResult, JobProgress, JobStatus
 from src.services.apps.sse import EventStreamService, get_sse_service
 
 logger = setup_logger(Settings.LOG_DIR / "service.log", name="services.apps.jobs")
 
+_TERMINAL_JOB_STATUSES: frozenset[JobStatus] = frozenset({
+    JobStatus.COMPLETE,
+    JobStatus.CANCELED,
+    JobStatus.FAILED,
+    JobStatus.TIMEOUT,
+    JobStatus.TOMBSTONE,
+    JobStatus.PURGED,
+})
 
-def _extract_meta_owner(progress: JobProgress) -> Optional[str]:
+
+def _extract_progress_owner(progress: JobProgress) -> Optional[str]:
+    if progress.user_id:
+        return progress.user_id
     meta = progress.metadata
     if type(meta) is dict:
         owner = meta.get("user_id")
@@ -43,22 +53,6 @@ class JobService:
     def _sse(self) -> EventStreamService:
         return self._sse_override if self._sse_override is not None else get_sse_service()
 
-    async def _load_redis_state(self, job_id: str) -> Optional[tuple[JobProgress, Optional[str]]]:
-        redis = get_redis_manager()
-        if not redis.connected:
-            return None
-        raw = await redis.get(f"job:state:{job_id}")
-        if raw is None:
-            return None
-        try:
-            parsed = json.loads(raw)
-            progress = JobProgress.model_validate(parsed)
-        except (json.JSONDecodeError, ValueError):
-            return None
-        owner = parsed.get("user_id") if type(parsed) is dict else None
-        owner_id = str(owner) if owner else _extract_meta_owner(progress)
-        return progress, owner_id
-
     async def get_status(
         self,
         job_id: str,
@@ -69,16 +63,11 @@ class JobService:
         clean_id = job_id.strip()
         if not clean_id:
             raise ValidationError("job_id cannot be empty")
-        job = self._jobs().get(clean_id)
-        if job is not None:
-            _check_job_owner(job.user_id, requester_id, is_admin)
-            return job.to_progress()
-        cached = await self._load_redis_state(clean_id)
-        if cached is not None:
-            progress, owner_id = cached
-            _check_job_owner(owner_id, requester_id, is_admin)
-            return progress
-        raise NotFoundError("Job", clean_id)
+        progress = await self._jobs().get_progress(clean_id)
+        if progress is None:
+            raise NotFoundError("Job", clean_id)
+        _check_job_owner(_extract_progress_owner(progress), requester_id, is_admin)
+        return progress
 
     async def cancel_job(
         self,
@@ -95,11 +84,11 @@ class JobService:
             requester_id=effective_requester,
         )
 
-    def get_active_count(self) -> int:
-        return self._jobs().active_count()
+    async def get_active_count(self) -> int:
+        return await self._jobs().cluster_active_count()
 
-    def get_pool_stats(self) -> dict[str, dict[str, int | bool | str]]:
-        return self._jobs().get_pool_stats()
+    async def get_pool_stats(self) -> dict[str, dict[str, int | bool | str]]:
+        return await self._jobs().cluster_pool_stats()
 
     async def stream_events(
         self,
@@ -113,15 +102,22 @@ class JobService:
         clean_id = job_id.strip()
         if not clean_id:
             raise ValidationError("job_id cannot be empty")
-        job = self._jobs().get(clean_id)
-        if job is not None:
-            _check_job_owner(job.user_id, requester_id, is_admin)
-        else:
-            cached = await self._load_redis_state(clean_id)
-            if cached is None:
-                raise NotFoundError("Job", clean_id)
-            _check_job_owner(cached[1], requester_id, is_admin)
-        return self._sse().create_stream(request, "jobs", sources=sources, scope=clean_id)
+        progress = await self._jobs().get_progress(clean_id)
+        if progress is None:
+            raise NotFoundError("Job", clean_id)
+        _check_job_owner(_extract_progress_owner(progress), requester_id, is_admin)
+        snapshot = SseSnapshot(
+            event="snapshot",
+            data=progress.model_dump(mode="json"),
+            terminal=progress.status in _TERMINAL_JOB_STATUSES,
+        )
+        return self._sse().create_stream(
+            request,
+            "jobs",
+            sources=sources,
+            scope=clean_id,
+            initial_snapshot=snapshot,
+        )
 
 
 def get_job_service() -> JobService:

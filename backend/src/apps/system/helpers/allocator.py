@@ -47,6 +47,7 @@ class ResourceAllocator:
             WorkloadProfile(
                 name=WorkloadType.COMPUTE.value,
                 token_type=TokenType.HYBRID.value,
+                stream_pool="compute",
                 base_slots=compute_slots,
                 max_thread_cap=Settings.SYSTEM_COMPUTE_MAX_THREADS,
                 min_threads=1,
@@ -64,6 +65,7 @@ class ResourceAllocator:
             WorkloadProfile(
                 name=WorkloadType.IO.value,
                 token_type=TokenType.NETWORK.value,
+                stream_pool="io",
                 base_slots=io_slots,
                 max_thread_cap=4,
                 min_threads=1,
@@ -79,6 +81,7 @@ class ResourceAllocator:
             WorkloadProfile(
                 name=WorkloadType.NETWORK.value,
                 token_type=TokenType.NETWORK.value,
+                stream_pool="io",
                 base_slots=max(2, io_slots * 2),
                 max_thread_cap=1,
                 min_threads=1,
@@ -94,6 +97,7 @@ class ResourceAllocator:
             WorkloadProfile(
                 name=WorkloadType.LIGHT.value,
                 token_type=TokenType.CPU.value,
+                stream_pool="light",
                 base_slots=light_slots,
                 max_thread_cap=4,
                 min_threads=1,
@@ -103,6 +107,7 @@ class ResourceAllocator:
             WorkloadProfile(
                 name=WorkloadType.BACKGROUND.value,
                 token_type=TokenType.CPU.value,
+                stream_pool="light",
                 base_slots=max(2, Settings.MAX_CONCURRENT_BACKGROUND),
                 max_thread_cap=2,
                 min_threads=1,
@@ -118,6 +123,7 @@ class ResourceAllocator:
             WorkloadProfile(
                 name=WorkloadType.ML.value,
                 token_type=TokenType.GPU.value,
+                stream_pool="ml",
                 base_slots=Settings.SYSTEM_MAX_ML_SLOTS,
                 max_thread_cap=4,
                 min_threads=1,
@@ -136,6 +142,7 @@ class ResourceAllocator:
             WorkloadProfile(
                 name=WorkloadType.GPU.value,
                 token_type=TokenType.HYBRID.value,
+                stream_pool="compute",
                 base_slots=Settings.SYSTEM_MAX_GPU_SLOTS,
                 max_thread_cap=Settings.SYSTEM_GPU_MAX_THREADS,
                 min_threads=1,

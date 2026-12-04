@@ -1,12 +1,11 @@
 from __future__ import annotations
 import asyncio
-import json
 import time
-from typing import AsyncGenerator, Awaitable, Callable, Optional
+from typing import Awaitable, Callable, Optional
 from pydantic import ValidationError as PydanticValidationError
 from src.config import Settings, delete, is_dir, job_context, list_files, setup_logger
 from src.apps.redis import get_redis_manager
-from src.schema import JobCancelSignal, JobProgress, JobStatus
+from src.schema import JobCancelSignal, JobStatus
 from .control import JobControl
 from .journal import JobRecord
 from .runner import kill_stale_tree_async
@@ -15,14 +14,6 @@ logger = setup_logger(Settings.LOG_DIR / "jobs.log", name="jobs.monitor")
 
 ExpiredCleaner = Callable[[], Awaitable[int]]
 CancelHandler = Callable[[JobCancelSignal], Awaitable[None]]
-
-def _is_terminal_payload(payload: str) -> bool:
-    try:
-        parsed = json.loads(payload)
-        return parsed.get("status") in ("complete", "canceled", "failed", "timeout", "tombstone", "purged")
-    except (json.JSONDecodeError, ValueError, KeyError) as exc:
-        logger.debug(f"Terminal payload parse fallback: {exc}")
-        return False
 
 async def _ticker_interval(seconds: float) -> None:
     await asyncio.sleep(seconds)
@@ -101,45 +92,6 @@ class LiveMonitor:
             logger.info(f"Draining {len(active)} active jobs...")
         logger.info("LiveMonitor shutdown complete")
 
-    async def stream_progress(self, job_id: str) -> AsyncGenerator[str, None]:
-        job = self._jobs.get(job_id)
-        if not job:
-            redis = get_redis_manager()
-            if redis.connected:
-                cached = await redis.get(f"job:state:{job_id}")
-                if cached:
-                    yield f"data: {cached}\n\n"
-                    if _is_terminal_payload(cached):
-                        return
-                async for payload in redis.subscribe(f"job:progress:{job_id}"):
-                    yield f"data: {payload}\n\n"
-                    if _is_terminal_payload(payload):
-                        break
-                return
-            yield f"data: {JobProgress(job_id=job_id, status=JobStatus.FAILED, error='Job not found').model_dump_json()}\n\n"
-            return
-
-        yield f"data: {job.to_progress().model_dump_json()}\n\n"
-        if job.is_terminal:
-            return
-
-        last_seen = job._update_count
-        while not job.is_terminal:
-            try:
-                await asyncio.wait_for(job._event.wait(), timeout=15.0)
-            except asyncio.TimeoutError:
-                yield ": keep-alive\n\n"
-                continue
-            except asyncio.CancelledError:
-                break
-
-            job._event.clear()
-            if job._update_count != last_seen:
-                last_seen = job._update_count
-                yield f"data: {job.to_progress().model_dump_json()}\n\n"
-
-        yield f"data: {job.to_progress().model_dump_json()}\n\n"
-
     async def _cleanup_loop(self) -> None:
         while self._running:
             await _ticker_interval(300)
@@ -156,7 +108,7 @@ class LiveMonitor:
                 logger.error(f"Cleanup error: {e}")
 
     async def _evict_stale_memory_jobs(self) -> None:
-        now = time.monotonic()
+        now = time.time()
         stale: list[str] = []
         for jid, job in list(self._jobs.items()):
             if job.is_terminal and (now - (job.completed_at or now)) > Settings.TEMP_FILE_TTL_SECONDS:
@@ -206,7 +158,7 @@ class LiveMonitor:
         await self.control.release_resource_token(job.job_id)
 
     async def _sweep_timed_out_jobs(self, now: Optional[float] = None) -> int:
-        current = now if now is not None else time.monotonic()
+        current = now if now is not None else time.time()
         timed_out = 0
         for job in list(self._jobs.values()):
             if job.status != JobStatus.PROCESSING or not job.started_at:

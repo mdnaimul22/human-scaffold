@@ -1,35 +1,34 @@
 from __future__ import annotations
 import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 import pytest
-from src.helpers import RateLimitError
-from src.schema import JobStatus
-from src.apps.system import SystemManager
 from src.apps.jobs import JobManager, get_job_manager
+from src.apps.redis import RedisManager
+from src.apps.sse import SseManager
+from src.apps.system import SystemManager
+from src.config import Settings, delete, write_text
+from src.helpers import RateLimitError
+from src.schema import JobProgress, JobStatus
 
-from src.config import delete
-from src.apps.jobs.helpers import JobRecord
 
 @pytest.fixture(autouse=True)
-def clean_env():
+def _clean_env() -> None:
     SystemManager.reset_instance()
     JobManager.reset_instance()
-    delete("data/jobs_journal.json")
-    with patch("src.apps.jobs.helpers.submission.get_redis_manager") as mock_redis_sub:
-        with patch("src.apps.jobs.helpers.monitor.get_redis_manager") as mock_redis_mon:
-            mock_r = MagicMock()
-            mock_r.connected = False
-            mock_redis_sub.return_value = mock_r
-            mock_redis_mon.return_value = mock_r
-            yield
+    SseManager.reset_instance()
+    RedisManager.reset_instance()
+    yield
     SystemManager.reset_instance()
     JobManager.reset_instance()
-    delete("data/jobs_journal.json")
+    SseManager.reset_instance()
+    RedisManager.reset_instance()
+
 
 def test_job_manager_singleton_and_factory() -> None:
     mgr1 = get_job_manager()
     mgr2 = JobManager.get_instance()
     assert mgr1 is mgr2
+
 
 @pytest.mark.asyncio
 async def test_job_manager_start_and_shutdown() -> None:
@@ -40,154 +39,147 @@ async def test_job_manager_start_and_shutdown() -> None:
     await manager.shutdown()
     assert not manager.monitor._running
 
+
 @pytest.mark.asyncio
-async def test_job_manager_e2e_submission_and_execution() -> None:
+async def test_job_manager_e2e_submission_dedup_quota_and_execution() -> None:
+    redis = RedisManager(key_prefix="test_jm_e2e")
+    await redis.start()
+    await redis.delete_pattern("*")
+    sse = SseManager(redis_client=redis)
+    await sse.start()
+
     manager = JobManager()
-    await manager.start()
+    out_file = "tmp/test_tmp/e2e_job_result.bin"
 
     async def mock_executor(*args, on_progress=None, **kwargs) -> str:
         if on_progress:
             on_progress(50, "Processing task")
-        await asyncio.sleep(0.05)
-        return "tmp/jobs/e2e_job/result.bin"
+        await asyncio.sleep(0.02)
+        write_text(out_file, "ok")
+        return out_file
 
-    job = await manager.submit(
-        job_id="e2e_job_1",
-        service_type="batch_task",
-        client_ip="192.168.1.50",
-        executor=mock_executor,
-        workload_type="encode",
-        user_id="usr_vip",
-    )
-    assert job.job_id == "e2e_job_1"
-    assert manager.get("e2e_job_1") is job
+    manager.register_handler("batch_task", mock_executor)
 
-    while not job.is_terminal:
-        await asyncio.wait_for(job._event.wait(), timeout=10.0)
-        job._event.clear()
-    assert job.status == JobStatus.COMPLETE
-    assert job.output_path == "tmp/jobs/e2e_job/result.bin"
-    assert manager.active_count() == 0
+    try:
+        with patch("src.apps.jobs.manager.get_redis_manager", return_value=redis), \
+             patch("src.apps.jobs.helpers.submission.get_redis_manager", return_value=redis), \
+             patch("src.apps.jobs.helpers.control.get_redis_manager", return_value=redis), \
+             patch("src.apps.jobs.helpers.journal.get_redis_manager", return_value=redis), \
+             patch("src.apps.jobs.helpers.jobworker.get_redis_manager", return_value=redis), \
+             patch("src.apps.jobs.helpers.monitor.get_redis_manager", return_value=redis), \
+             patch("src.apps.jobs.helpers.stream_worker.get_redis_manager", return_value=redis), \
+             patch("src.apps.jobs.manager.get_sse_manager", return_value=sse), \
+             patch("src.apps.jobs.helpers.journal.get_sse_manager", return_value=sse), \
+             patch("src.apps.jobs.helpers.submission.get_sse_manager", return_value=sse), \
+             patch("src.apps.jobs.helpers.stream_worker.get_sse_manager", return_value=sse):
+            await manager.start()
 
-    await manager.shutdown()
+            job1 = await manager.submit(
+                job_id="e2e_job_1",
+                service_type="batch_task",
+                client_ip="192.168.1.50",
+                workload_type="compute",
+                user_id="usr_vip",
+                content_hash="canonical_hash_abc",
+            )
+            assert job1.job_id == "e2e_job_1"
+            assert job1.status == JobStatus.QUEUED
+
+            # Deduplication while active returns same owner ID
+            job2 = await manager.submit(
+                job_id="duplicate_job",
+                service_type="batch_task",
+                client_ip="192.168.1.50",
+                workload_type="compute",
+                user_id="usr_vip",
+                content_hash="canonical_hash_abc",
+            )
+            assert job2.job_id == "e2e_job_1"
+
+            # Rate limit via distributed Redis ZSET IP quota
+            for idx in range(Settings.MAX_ACTIVE_JOBS_PER_IP - 1):
+                await manager.submit(
+                    job_id=f"extra_ip_{idx}",
+                    service_type="batch_task",
+                    client_ip="192.168.1.50",
+                    workload_type="io",
+                    user_id=f"u_{idx}",
+                )
+            with pytest.raises(RateLimitError):
+                await manager.submit(
+                    job_id="blocked_job",
+                    service_type="batch_task",
+                    client_ip="192.168.1.50",
+                    workload_type="io",
+                    user_id="u_over",
+                )
+
+            # Consume all queued stream jobs cleanly (1 compute + extra io jobs)
+            for _ in range(Settings.MAX_ACTIVE_JOBS_PER_IP):
+                assert await manager.process_stream_once(block_ms=None, wait=True) == 1
+            assert await manager.process_stream_once(block_ms=None, wait=True) == 0
+            prog = await manager.get_progress("e2e_job_1")
+            assert prog is not None
+            assert prog.status == JobStatus.COMPLETE
+            assert prog.artifact_url == "/api/v1/jobs/e2e_job_1/artifact"
+    finally:
+        await manager.shutdown()
+        await sse.stop()
+        await redis.delete_pattern("*")
+        await redis.stop()
+        delete(out_file)
+
 
 @pytest.mark.asyncio
-async def test_job_manager_e2e_deduplication() -> None:
+async def test_job_manager_get_progress_falls_back_to_postgres_ssot_when_redis_ttl_expires() -> None:
     manager = JobManager()
-    await manager.start()
-
-    async def slow_executor(*args, **kwargs) -> str:
-        await asyncio.sleep(0.2)
-        return "tmp/downloads/dedup/output.mp4"
-
-    job1 = await manager.submit(
-        job_id="orig_job",
-        service_type="download",
-        client_ip="10.0.0.1",
-        executor=slow_executor,
-        content_hash="canonical_hash_abc",
-    )
-    job2 = await manager.submit(
-        job_id="duplicate_job",
-        service_type="download",
-        client_ip="10.0.0.1",
-        executor=slow_executor,
-        content_hash="canonical_hash_abc",
-    )
-    assert job1 is job2
-    assert job2.job_id == "orig_job"
-
-    await manager.shutdown()
-
-@pytest.mark.asyncio
-async def test_job_manager_rate_limit_rejection() -> None:
-    manager = JobManager()
-    manager.control.ip_active["10.0.0.99"] = 50
-
-    async def dummy(*args, **kwargs) -> str:
-        return "out"
-
-    with pytest.raises(RateLimitError):
-        await manager.submit(
-            job_id="blocked_job",
-            service_type="download",
-            client_ip="10.0.0.99",
-            executor=dummy,
-        )
-
-    assert manager.get("blocked_job") is None
-
-@pytest.mark.asyncio
-async def test_job_manager_stream_progress() -> None:
-    manager = JobManager()
-    job = await manager.submit(
-        job_id="stream_job",
-        service_type="download",
-        client_ip="127.0.0.1",
-        executor=lambda *args, **kwargs: asyncio.sleep(0.01),
+    db_progress = JobProgress(
+        job_id="old_db_job",
+        status=JobStatus.COMPLETE,
+        progress=100,
+        message="Job completed",
+        user_id="usr_archive",
+        artifact_url="/api/v1/jobs/old_db_job/artifact",
+        created_at=1000.0,
+        completed_at=1010.0,
     )
 
-    events: list[str] = []
+    class _EmptyRedis:
+        connected = True
 
-    async def consume() -> None:
-        async for chunk in manager.stream_progress("stream_job"):
-            events.append(chunk)
+        async def get(self, key: str):
+            return None
 
-    consumer_task = asyncio.create_task(consume())
-    await asyncio.sleep(0.05)
-    job.complete("tmp/downloads/final.mp4")
-    await consumer_task
+    class _FakeDb:
+        is_initialized = True
 
-    assert len(events) >= 1
-    assert "stream_job" in events[-1]
+        def read_session_scope(self):
+            class _Ctx:
+                async def __aenter__(self_inner):
+                    return object()
 
+                async def __aexit__(self_inner, *args):
+                    return False
 
-@pytest.mark.asyncio
-async def test_job_manager_server_restart_recovery() -> None:
-    from src.config import Settings, write_text, ensure_dir, exists
-    journal_path = "tmp/test_restart_journal.json"
-    ensure_dir("tmp/test_artifacts/completed_job")
-    ensure_dir(f"{Settings.JOB_ARTIFACTS_DIR}/crashed_job")
-    out_file = "tmp/test_artifacts/completed_job/final.bin"
-    write_text(out_file, "dummy-artifact")
+            return _Ctx()
 
-    manager1 = JobManager(journal_path=journal_path)
-    job_done = JobRecord("completed_job", "download", "127.0.0.1")
-    job_done.complete(out_file)
-    manager1._jobs["completed_job"] = job_done
-    manager1.journal.save_record_sync(job_done.to_dict())
+    class _FakeRepo:
+        def __init__(self, session) -> None:
+            self.session = session
 
-    job_active = JobRecord("in_flight_job", "encode", "127.0.0.1")
-    job_active.update(40, "Encoding frame 400", JobStatus.PROCESSING)
-    manager1._jobs["in_flight_job"] = job_active
-    manager1.journal.save_record_sync(job_active.to_dict())
+        async def get_job(self, job_id: str):
+            return {"job_id": job_id}
 
-    # Simulate sudden crash (no graceful shutdown) by writing an in-flight job directly to journal
-    job_crash = JobRecord("crashed_job", "download", "127.0.0.1")
-    job_crash.update(35, "Downloading media stream", JobStatus.PROCESSING)
-    manager1.journal.save_record_sync(job_crash.to_dict())
+        @staticmethod
+        def to_progress(row) -> JobProgress:
+            return db_progress
 
-    await manager1.shutdown()
+    with patch("src.apps.jobs.manager.get_redis_manager", return_value=_EmptyRedis()), \
+         patch("src.apps.jobs.manager.get_db_manager", return_value=_FakeDb()), \
+         patch("src.apps.jobs.manager.JobRepository", _FakeRepo):
+        found = await manager.get_progress("old_db_job")
 
-    manager2 = JobManager(journal_path=journal_path)
-    await manager2.start()
-
-    rec_done = manager2.get("completed_job")
-    assert rec_done is not None
-    assert rec_done.status == JobStatus.COMPLETE
-    assert rec_done.output_path == out_file
-
-    rec_active = manager2.get("in_flight_job")
-    assert rec_active is not None
-    assert rec_active.status == JobStatus.FAILED
-    assert "shutdown" in rec_active.message.lower()
-
-    rec_crash = manager2.get("crashed_job")
-    assert rec_crash is not None
-    assert rec_crash.status == JobStatus.FAILED
-    assert "restart" in rec_crash.message.lower()
-    assert not exists(f"{Settings.JOB_ARTIFACTS_DIR}/crashed_job")
-
-    await manager2.shutdown()
-    delete(journal_path)
-    delete("tmp/test_artifacts")
+    assert found is not None
+    assert found.job_id == "old_db_job"
+    assert found.status == JobStatus.COMPLETE
+    assert found.user_id == "usr_archive"

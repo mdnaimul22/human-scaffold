@@ -90,17 +90,34 @@ class ResourceGovernor:
             if workload_type is not None:
                 queue = self._waiters.get(workload_type.strip().lower())
                 if queue:
-                    to_notify.extend(queue)
+                    to_notify.append(queue[0])
             else:
                 for queue in self._waiters.values():
                     if queue:
-                        to_notify.extend(queue)
+                        to_notify.append(queue[0])
         for loop, event in to_notify:
             try:
                 if not loop.is_closed():
                     loop.call_soon_threadsafe(event.set)
             except RuntimeError as err:
                 logger.debug(f"Waiter notification skipped for closed loop: {err}")
+
+    def _wake_next_waiter(self, norm_type: str, current_event: asyncio.Event) -> None:
+        target: Optional[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = None
+        with self._thread_lock:
+            queue = self._waiters.get(norm_type)
+            if queue:
+                for idx, pair in enumerate(queue):
+                    if pair[1] is current_event and idx + 1 < len(queue):
+                        target = queue[idx + 1]
+                        break
+        if target is not None:
+            loop, event = target
+            try:
+                if not loop.is_closed():
+                    loop.call_soon_threadsafe(event.set)
+            except RuntimeError as err:
+                logger.debug(f"Next waiter notification skipped for closed loop: {err}")
 
     def evaluate_state(
         self, snapshot: HardwareTelemetrySnapshot
@@ -185,7 +202,7 @@ class ResourceGovernor:
             f"vram:{post_ledger.committed_vram_mb}/{budget.usable_vram_mb}MB}}"
         )
 
-    def _try_reserve_or_enqueue(
+    def _try_reserve_now(
         self,
         norm_type: str,
         job_id: str,
@@ -196,9 +213,8 @@ class ResourceGovernor:
         gpu_reason: str,
         budget: SystemResourceBudget,
         ttl: Optional[float],
-        deadline: float,
         loop: asyncio.AbstractEventLoop,
-    ) -> tuple[Optional[ResourcePermit], Optional[asyncio.Event], int, str]:
+    ) -> tuple[Optional[ResourcePermit], str]:
         device_avail = not self.circuit_breaker.is_tripped("gpu")
         with self._thread_lock:
             profile = self.allocator.get_profile(norm_type)
@@ -257,10 +273,11 @@ class ResourceGovernor:
                         compute_backend=decision.compute_backend,
                         allocated_vram_mb=decision.allocated_vram_mb,
                         gpu_downgrade_reason=decision.gpu_downgrade_reason,
+                        breaker_device_key="gpu",
                         lease=lease,
                     )
                     self._log_permit_granted(job_id, norm_type, user_tier, level, decision, budget)
-                    return permit, None, 0, ""
+                    return permit, ""
                 reason = deny_reason or "budget_exhausted"
             else:
                 reason = (
@@ -268,14 +285,12 @@ class ResourceGovernor:
                     if slot_capacity == 0
                     else f"slot_full({active_slots}/{slot_capacity})"
                 )
+            return None, reason
 
-            wait_event: Optional[asyncio.Event] = None
-            queue_pos = 0
-            if (deadline - time.monotonic()) > 0.0:
-                wait_event = asyncio.Event()
-                self._waiters[norm_type].append((loop, wait_event))
-                queue_pos = len(self._waiters[norm_type])
-            return None, wait_event, queue_pos, reason
+    def _enqueue_waiter(self, norm_type: str, loop: asyncio.AbstractEventLoop, wait_event: asyncio.Event) -> int:
+        with self._thread_lock:
+            self._waiters[norm_type].append((loop, wait_event))
+            return len(self._waiters[norm_type])
 
     def _remove_waiter(self, norm_type: str, wait_event: asyncio.Event) -> None:
         with self._thread_lock:
@@ -285,20 +300,6 @@ class ResourceGovernor:
                     if pair[1] is wait_event:
                         del q[i]
                         break
-
-    async def _await_waiter_step(self, norm_type: str, wait_event: Optional[asyncio.Event], remaining: float) -> None:
-        timed_out = False
-        try:
-            if wait_event is not None:
-                await asyncio.wait_for(wait_event.wait(), timeout=min(remaining, 0.25))
-            else:
-                await asyncio.sleep(min(remaining, 0.05))
-        except asyncio.TimeoutError:
-            timed_out = True
-        finally:
-            if wait_event is not None:
-                self._remove_waiter(norm_type, wait_event)
-        _ = timed_out
 
     async def acquire_resource_permit(
         self,
@@ -318,38 +319,54 @@ class ResourceGovernor:
         deadline = started + timeout
         wait_logged = False
         loop = asyncio.get_running_loop()
+        wait_event: Optional[asyncio.Event] = None
+        poll_step = max(0.5, Settings.SYSTEM_TELEMETRY_POLL_INTERVAL_SEC)
 
-        while True:
-            snapshot = await self._sample_telemetry_async()
-            level, _, gpu_health, gpu_reason, budget = self.evaluate_state(snapshot)
-            self._check_ram_starvation(job_id, norm_type, snapshot, level)
+        try:
+            while True:
+                snapshot = await self._sample_telemetry_async()
+                level, _, gpu_health, gpu_reason, budget = self.evaluate_state(snapshot)
+                self._check_ram_starvation(job_id, norm_type, snapshot, level)
 
-            permit, wait_event, queue_pos, deny_reason = self._try_reserve_or_enqueue(
-                norm_type, job_id, user_tier, level, snapshot, gpu_health, gpu_reason, budget, ttl, deadline, loop,
-            )
-            if permit is not None:
-                return permit
-
-            remaining = deadline - time.monotonic()
-            if remaining <= 0.0:
-                if wait_event is not None:
-                    self._remove_waiter(norm_type, wait_event)
-                logger.warning(
-                    f"permit.denied job={job_id} workload={norm_type} tier={user_tier.value} "
-                    f"reason=timeout({timeout:.1f}s,{deny_reason}) level={level.value}"
+                permit, deny_reason = self._try_reserve_now(
+                    norm_type, job_id, user_tier, level, snapshot, gpu_health, gpu_reason, budget, ttl, loop,
                 )
-                raise asyncio.TimeoutError(
-                    f"Permit acquisition timed out for job={job_id} workload={norm_type} ({deny_reason})"
-                )
+                if permit is not None:
+                    return permit
 
-            if not wait_logged and (time.monotonic() - started) >= 1.0:
-                wait_logged = True
-                logger.info(
-                    f"permit.waiting job={job_id} workload={norm_type} reason={deny_reason} "
-                    f"queue_pos={queue_pos} level={level.value}"
-                )
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    logger.warning(
+                        f"permit.denied job={job_id} workload={norm_type} tier={user_tier.value} "
+                        f"reason=timeout({timeout:.1f}s,{deny_reason}) level={level.value}"
+                    )
+                    raise asyncio.TimeoutError(
+                        f"Permit acquisition timed out for job={job_id} workload={norm_type} ({deny_reason})"
+                    )
 
-            await self._await_waiter_step(norm_type, wait_event, remaining)
+                if wait_event is None:
+                    wait_event = asyncio.Event()
+                    queue_pos = self._enqueue_waiter(norm_type, loop, wait_event)
+                else:
+                    queue_pos = len(self._waiters.get(norm_type, ()))
+                    self._wake_next_waiter(norm_type, wait_event)
+
+                if not wait_logged and (time.monotonic() - started) >= 1.0:
+                    wait_logged = True
+                    logger.info(
+                        f"permit.waiting job={job_id} workload={norm_type} reason={deny_reason} "
+                        f"queue_pos={queue_pos} level={level.value}"
+                    )
+
+                wait_event.clear()
+                try:
+                    await asyncio.wait_for(wait_event.wait(), timeout=min(remaining, poll_step))
+                except asyncio.TimeoutError:
+                    pass
+        finally:
+            if wait_event is not None:
+                self._remove_waiter(norm_type, wait_event)
+                self._wake_waiters(norm_type)
 
     async def acquire_permit(
         self,
@@ -387,6 +404,10 @@ class ResourceGovernor:
                 f"ledger={{leases:{snapshot.active_leases} threads:{snapshot.committed_threads} "
                 f"ram:{snapshot.committed_ram_mb}MB gpu_sess:{snapshot.committed_gpu_sessions}}}"
             )
+
+    def renew_leases(self, job_ids: set[str], ttl: float = 300.0) -> int:
+        with self._thread_lock:
+            return self.lease_tracker.renew_leases(job_ids, ttl=ttl)
 
     def reap_expired_leases(self) -> int:
         now = time.time()

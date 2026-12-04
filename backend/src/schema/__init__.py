@@ -35,6 +35,7 @@ from .jobs import (
     JobProgress,
     JobResponse,
     JobStatus,
+    WorkerHeartbeat,
 )
 from .system import (
     LivenessResponse,
@@ -64,7 +65,7 @@ __all__ = [
     "AgentProfile", "ToolCallRecord", "BaseAgentOutput",
     "AgentOutput", "AgentRequest", "AgentResponse",
     # jobs.py
-    "JobStatus", "JobResponse", "JobProgress", "JobCancelRequest", "JobCancelSignal", "JobCancelResult", "HealthResponse",
+    "JobStatus", "JobResponse", "JobProgress", "JobCancelRequest", "JobCancelSignal", "JobCancelResult", "HealthResponse", "WorkerHeartbeat",
     # system.py
     "ServiceStatus", "LivenessStatus", "SubsystemStatus", "ReadinessStatus",
     "RootMetadataResponse", "LivenessResponse", "SubsystemHealthReport",

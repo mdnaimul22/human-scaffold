@@ -64,6 +64,7 @@ class SystemSettings(BaseSettings):
     SYSTEM_BREAKER_FAILURE_THRESHOLD: int = Field(default=3, ge=1, validation_alias="SYSTEM_BREAKER_FAILURE_THRESHOLD")
     SYSTEM_BREAKER_COOLDOWN_SEC: float = Field(default=600.0, ge=1.0, validation_alias="SYSTEM_BREAKER_COOLDOWN_SEC")
     SYSTEM_BREAKER_HALF_OPEN_TIMEOUT_SEC: float = Field(default=15.0, ge=1.0, validation_alias="SYSTEM_BREAKER_HALF_OPEN_TIMEOUT_SEC")
+    READINESS_EGRESS_HOST: str = Field(default="", validation_alias="READINESS_EGRESS_HOST")
 
     @model_validator(mode="after")
     def validate_thresholds(self) -> SystemSettings:

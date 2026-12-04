@@ -80,7 +80,7 @@ async def health_liveness(
     response: Response,
     service: SystemService = Depends(get_system_service),
 ) -> LivenessResponse:
-    result = service.get_liveness()
+    result = await service.get_liveness()
     response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
     if result.status == LivenessStatus.SHUTTING_DOWN:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE

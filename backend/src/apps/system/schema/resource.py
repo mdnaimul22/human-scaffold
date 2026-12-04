@@ -67,10 +67,22 @@ class WorkloadProfile(BaseModel):
     gpu_capable: bool = Field(default=False)
     vram_reserve_mb: int = Field(default=0, ge=0)
     is_exclusive_gpu: bool = Field(default=False)
+    stream_pool: str = Field(default="")
 
     @model_validator(mode="after")
     def normalize_profile(self) -> WorkloadProfile:
         self.name = self.name.strip().lower()
+        clean_pool = self.stream_pool.strip().lower()
+        if not clean_pool:
+            if self.token_type == TokenType.GPU.value or self.name == "ml":
+                clean_pool = "ml"
+            elif self.token_type == TokenType.HYBRID.value or self.name in ("compute", "gpu"):
+                clean_pool = "compute"
+            elif self.token_type == TokenType.NETWORK.value or self.name in ("io", "network"):
+                clean_pool = "io"
+            else:
+                clean_pool = "light"
+        self.stream_pool = clean_pool
         return self
 
     def calculate_capacity(self, load_level: LoadLevel) -> int:
@@ -138,6 +150,7 @@ class ResourcePermit(BaseModel):
     compute_backend: str = Field(default="cpu")
     allocated_vram_mb: int = Field(default=0, ge=0)
     gpu_downgrade_reason: str | None = Field(default=None)
+    breaker_device_key: str = Field(default="gpu")
     acquired_at: float = Field(default_factory=time.time, ge=0.0)
     released: bool = Field(default=False)
     lease: ResourceLease | None = None

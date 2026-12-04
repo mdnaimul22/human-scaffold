@@ -1,10 +1,15 @@
 from __future__ import annotations
-from datetime import datetime
+import json
+from datetime import datetime, timezone
+from typing import Optional
 from sqlalchemy import delete, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from src.config import Settings
 from src.db.helpers.base import utc_now
 from src.db.helpers.store import BaseStore
-from src.db.system.models import AuthSession, RevokedToken, User, UserIdentity
+from src.db.system.models import AuthSession, Job, RevokedToken, User, UserIdentity
+from src.schema.jobs import JobProgress, JobStatus
 
 class UserRepository(BaseStore[User]):
     def __init__(self, session: AsyncSession) -> None:
@@ -144,3 +149,150 @@ class RevokedTokenRepository(BaseStore[RevokedToken]):
         result = await self.session.execute(delete(RevokedToken).where(RevokedToken.expires_at < ref_time))
         await self.session.commit()
         return int(result.rowcount or 0)
+
+
+def _epoch_to_dt(epoch: Optional[float]) -> Optional[datetime]:
+    if epoch is None or epoch <= 0.0:
+        return None
+    return datetime.fromtimestamp(epoch, tz=timezone.utc)
+
+
+class JobRepository(BaseStore[Job]):
+    def __init__(self, session: AsyncSession) -> None:
+        super().__init__(Job, session)
+
+    async def get_job(self, job_id: str) -> Optional[Job]:
+        stmt = (
+            select(Job)
+            .where(Job.job_id == job_id)
+            .execution_options(populate_existing=True)
+        )
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def upsert_state(
+        self,
+        *,
+        job_id: str,
+        service_type: str,
+        client_ip: str,
+        status: str,
+        progress: int,
+        message: str,
+        workload_type: str = "io",
+        user_id: Optional[str] = None,
+        tier: Optional[str] = None,
+        output_path: Optional[str] = None,
+        artifact_url: Optional[str] = None,
+        error: Optional[str] = None,
+        diagnostic_error: Optional[str] = None,
+        metadata: Optional[dict] = None,
+        generation_id: int = 0,
+        tombstone_until: Optional[float] = None,
+        created_at: Optional[float] = None,
+        started_at: Optional[float] = None,
+        completed_at: Optional[float] = None,
+    ) -> None:
+        now_dt = utc_now()
+        meta_str = json.dumps(metadata, ensure_ascii=False) if metadata is not None else None
+        created_dt = _epoch_to_dt(created_at) or now_dt
+        started_dt = _epoch_to_dt(started_at)
+        completed_dt = _epoch_to_dt(completed_at)
+        values = {
+            "job_id": job_id,
+            "user_id": user_id,
+            "service_type": service_type,
+            "workload_type": workload_type,
+            "client_ip": client_ip,
+            "tier": tier,
+            "status": status,
+            "progress": progress,
+            "message": message,
+            "output_path": output_path,
+            "artifact_url": artifact_url,
+            "error": error,
+            "diagnostic_error": diagnostic_error,
+            "metadata_json": meta_str,
+            "generation_id": generation_id,
+            "tombstone_until": tombstone_until,
+            "created_at": created_dt,
+            "started_at": started_dt,
+            "completed_at": completed_dt,
+            "updated_at": now_dt,
+        }
+        update_cols = {
+            "user_id": user_id,
+            "tier": tier,
+            "status": status,
+            "progress": progress,
+            "message": message,
+            "output_path": output_path,
+            "artifact_url": artifact_url,
+            "error": error,
+            "diagnostic_error": diagnostic_error,
+            "metadata_json": meta_str,
+            "generation_id": generation_id,
+            "tombstone_until": tombstone_until,
+            "started_at": started_dt,
+            "completed_at": completed_dt,
+            "updated_at": now_dt,
+        }
+        stmt = pg_insert(Job).values(**values).on_conflict_do_update(
+            index_elements=[Job.job_id],
+            set_=update_cols,
+        )
+        await self.session.execute(stmt)
+        await self.session.commit()
+
+    async def mark_canceled(self, job_id: str, reason: str) -> Optional[Job]:
+        row = await self.get_job(job_id)
+        if row is None:
+            return None
+        clean_reason = reason.strip() if reason else "user_requested"
+        msg = "Job canceled by user" if clean_reason == "user_requested" else f"Job canceled: {clean_reason}"
+        now_dt = utc_now()
+        stmt = (
+            update(Job)
+            .where(Job.job_id == job_id)
+            .values(
+                status=JobStatus.CANCELED.value,
+                message=msg,
+                error=msg,
+                completed_at=now_dt,
+                updated_at=now_dt,
+            )
+        )
+        await self.session.execute(stmt)
+        await self.session.commit()
+        return await self.get_job(job_id)
+
+    @staticmethod
+    def to_progress(row: Job) -> JobProgress:
+        parsed_meta: Optional[dict] = None
+        if row.metadata_json:
+            try:
+                raw_meta = json.loads(row.metadata_json)
+                if type(raw_meta) is dict:
+                    parsed_meta = raw_meta
+            except json.JSONDecodeError:
+                parsed_meta = None
+        try:
+            st = JobStatus(row.status)
+        except ValueError:
+            st = JobStatus.FAILED
+        tpl = Settings.JOB_ARTIFACT_URL_TEMPLATE
+        artifact_url = row.artifact_url or (
+            tpl.format(job_id=row.job_id) if (st == JobStatus.COMPLETE and tpl) else None
+        )
+        return JobProgress(
+            job_id=row.job_id,
+            status=st,
+            progress=row.progress,
+            message=row.message,
+            user_id=row.user_id,
+            artifact_url=artifact_url,
+            error=row.error,
+            metadata=parsed_meta,
+            tombstone_until=row.tombstone_until,
+            generation_id=row.generation_id,
+        )

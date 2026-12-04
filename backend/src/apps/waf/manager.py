@@ -31,13 +31,14 @@ class WAFManager:
         self,
         allowed_prefixes: tuple[str, ...] | None = None,
         high_capacity_prefixes: tuple[str, ...] | None = None,
+        non_endpoint_strikes: int = 2,
     ) -> None:
         if self._initialized:
             return
         self._rule_engine = RuleEngine(allowed_prefixes=allowed_prefixes)
         self._anomaly_scorer = AnomalyScorer(threshold=50.0)
         self._rate_limiter = TokenBucketRateLimiter(high_capacity_prefixes=high_capacity_prefixes)
-        self._reputation = IPReputationManager()
+        self._reputation = IPReputationManager(non_endpoint_strikes=non_endpoint_strikes)
         self._traffic_store = TrafficStore()
         self._allowed_prefixes: tuple[str, ...] = self._rule_engine._allowed_prefixes
         self._lock = asyncio.Lock()
@@ -106,10 +107,17 @@ class WAFManager:
                 threat_category=ThreatCategory.UNKNOWN,
             )
 
+        is_non_endpoint = not self._rule_engine.is_allowed_path(path)
+
         rl_decision = self._rate_limiter.check(ip, path)
         if not rl_decision.allowed:
             logger.warning(f"[WAF] Rate limit exceeded by {ip} on {path} (reset: {rl_decision.reset_seconds:.1f}s)")
-            self._reputation.record_threat(ip, "rate_limit_exceeded", strikes=1)
+            self._reputation.record_threat(
+                ip,
+                "rate_limit_exceeded",
+                strikes=1,
+                non_endpoint=is_non_endpoint,
+            )
             return InspectionResult(
                 decision="rate_limit",
                 reason="rate_limit_exceeded",
@@ -125,7 +133,13 @@ class WAFManager:
             top_match = max(rule_matches, key=lambda m: m.score)
             critical = top_match.severity == "critical" or top_match.category == ThreatCategory.RCE
             strikes = 3 if (top_match.category in (ThreatCategory.HONEYPOT, ThreatCategory.SCANNER)) else 1
-            self._reputation.record_threat(ip, f"rule:{top_match.rule_id}", strikes=strikes, critical=critical)
+            self._reputation.record_threat(
+                ip,
+                f"rule:{top_match.rule_id}",
+                strikes=strikes,
+                critical=critical,
+                non_endpoint=is_non_endpoint,
+            )
             return InspectionResult(
                 decision="block",
                 reason=f"rule:{top_match.rule_id}",
@@ -136,7 +150,12 @@ class WAFManager:
 
         score, indicators, is_anomaly = self._anomaly_scorer.score(method, path, query, hdrs)
         if is_anomaly:
-            self._reputation.record_threat(ip, "anomaly_threshold_exceeded", strikes=2)
+            self._reputation.record_threat(
+                ip,
+                "anomaly_threshold_exceeded",
+                strikes=2,
+                non_endpoint=is_non_endpoint,
+            )
             return InspectionResult(
                 decision="block",
                 reason="anomaly_threshold_exceeded",
@@ -145,9 +164,9 @@ class WAFManager:
                 indicators=indicators,
             )
 
-        if not self._rule_engine.is_allowed_path(path):
-            self._reputation.record_threat(ip, f"unwhitelisted_path:{path}", strikes=1)
-            if self.is_banned(ip):
+        if is_non_endpoint:
+            banned_now = self._reputation.record_non_endpoint_probe(ip, path)
+            if banned_now or self.is_banned(ip):
                 return InspectionResult(
                     decision="block",
                     reason="unwhitelisted_path_banned",

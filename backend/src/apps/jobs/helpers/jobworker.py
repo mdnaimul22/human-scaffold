@@ -1,9 +1,10 @@
 from __future__ import annotations
 import asyncio
 from typing import Awaitable, Callable, Optional
+from sqlalchemy.exc import SQLAlchemyError
 from src.config import Settings, job_context, setup_logger, set_telemetry
 from src.config.logger import request_id_ctx
-from src.helpers import AppError, sanitize_client_path
+from src.helpers import AppError, ExternalServiceError, sanitize_client_path
 from src.schema import JobStatus
 from src.apps.redis import get_redis_manager
 from src.apps.system import ResourcePermit, SystemManager, UserTier
@@ -66,10 +67,17 @@ def _resolve_user_tier(job: JobRecord) -> UserTier:
 
 
 def _handle_execution_anomaly(sys_mgr: SystemManager, permit: Optional[ResourcePermit], err: Exception) -> None:
-    if permit is not None and getattr(permit, "gpu_enabled", False):
+    if permit is not None and permit.gpu_enabled:
         err_lower = str(err).lower()
         if any(tok in err_lower for tok in ("cuda", "gpu", "libcuda", "nvcuda", "hwaccel", "out of memory")):
-            sys_mgr.notify_hardware_anomaly("gpu", str(err)[:200])
+            sys_mgr.notify_hardware_anomaly(permit.breaker_device_key, str(err)[:200])
+
+
+class PermitBusyError(AppError):
+    """Raised in stream worker mode when hardware permit is temporarily busy."""
+
+    def __init__(self, workload: str) -> None:
+        super().__init__(f"Resource {workload} capacity busy. Please retry.", status_code=503)
 
 
 async def _is_canceled(job: JobRecord) -> bool:
@@ -99,10 +107,74 @@ class JobWorker:
 
     async def _commit_job_success(self, job: JobRecord, permit: ResourcePermit, output: str) -> None:
         if permit.gpu_enabled:
-            self.control.system_manager.record_device_success("gpu")
+            self.control.system_manager.record_device_success(permit.breaker_device_key)
         job.update(99, "Committing artifacts", JobStatus.COMMITTING)
         await self.results.record_file(job, output)
         job.complete(output)
+
+    def _permit_workload(self, workload_type: str, pool_name: str) -> str:
+        if self.control.system_manager.has_workload_profile(workload_type):
+            return workload_type
+        return pool_name
+
+    async def _run_single(
+        self,
+        job: JobRecord,
+        executor: Callable[..., Awaitable[str]],
+        args: tuple,
+        kwargs: Optional[dict],
+        workload_type: str,
+        pool_name: str,
+        user_tier: UserTier,
+        timeout: float,
+        raise_on_busy: bool,
+    ) -> Optional[ResourcePermit]:
+        if await _is_canceled(job):
+            job.cancel()
+            return None
+        job.update(
+            0,
+            f"Leasing resources ({workload_type})",
+            JobStatus.LEASING,
+            metadata={"worker_pool": pool_name},
+        )
+        permit_workload = self._permit_workload(workload_type, pool_name)
+        permit = await self.control.acquire_resource_permit(
+            workload_type=permit_workload,
+            job_id=job.job_id,
+            user_tier=user_tier,
+            timeout=timeout,
+        )
+        if not permit:
+            if raise_on_busy:
+                raise PermitBusyError(workload_type)
+            job.fail(AppError(f"Resource {workload_type} capacity busy. Please retry.", status_code=503))
+            return None
+        if await _is_canceled(job):
+            job.cancel()
+            return permit
+        if job.metadata is None:
+            job.metadata = {}
+        job.metadata["resource_permit"] = permit
+        call_kwargs = dict(kwargs) if kwargs else {}
+        call_kwargs["resource_permit"] = permit
+        output = await self.runner.run(
+            job,
+            executor,
+            args,
+            call_kwargs,
+            register_pid=lambda pid, cmd: self.control.register_pid(job.job_id, pid, cmd),
+            mark_complete=False,
+            reraise_transient=raise_on_busy,
+        )
+        if output and not job.is_terminal:
+            if await _is_canceled(job):
+                job.cancel()
+            else:
+                await self._commit_job_success(job, permit, output)
+        elif not job.is_terminal and output == "":
+            job.complete(output)
+        return permit
 
     async def execute_job(
         self,
@@ -113,57 +185,37 @@ class JobWorker:
         content_hash: Optional[str] = None,
         workload_type: Optional[str] = None,
         timeout: float = 30.0,
+        raise_on_busy: bool = False,
     ) -> None:
         effective_workload = workload_type or "io"
         _init_job_telemetry(job)
-        token_acquired = False
+        requeue_deferred = False
         permit_ref: Optional[ResourcePermit] = None
         user_tier = _resolve_user_tier(job)
         try:
             async with self.control.pool_slot(effective_workload) as pool:
-                if await _is_canceled(job):
-                    job.cancel()
-                    return
-                job.update(
-                    0,
-                    f"Leasing resources ({effective_workload})",
-                    JobStatus.LEASING,
-                    metadata={"worker_pool": pool.name},
-                )
-                permit = await self.control.acquire_resource_permit(
-                    workload_type=effective_workload,
-                    job_id=job.job_id,
-                    user_tier=user_tier,
-                    timeout=timeout,
-                )
-                if not permit:
-                    job.fail(AppError(f"Resource {effective_workload} capacity busy. Please retry.", status_code=503))
-                    return
-                permit_ref = permit
-                token_acquired = True
-                if await _is_canceled(job):
-                    job.cancel()
-                    return
-                if job.metadata is None:
-                    job.metadata = {}
-                job.metadata["resource_permit"] = permit
-                call_kwargs = dict(kwargs) if kwargs else {}
-                call_kwargs["resource_permit"] = permit
-                output = await self.runner.run(
+                permit_ref = await self._run_single(
                     job,
                     executor,
                     args,
-                    call_kwargs,
-                    register_pid=lambda pid, cmd: self.control.register_pid(job.job_id, pid, cmd),
-                    mark_complete=False,
+                    kwargs,
+                    effective_workload,
+                    pool.name,
+                    user_tier,
+                    timeout,
+                    raise_on_busy,
                 )
-                if output and not job.is_terminal:
-                    if await _is_canceled(job):
-                        job.cancel()
-                        return
-                    await self._commit_job_success(job, permit, output)
-                elif not job.is_terminal and output == "":
-                    job.complete(output)
+        except PermitBusyError:
+            requeue_deferred = True
+            raise
+        except (ExternalServiceError, ConnectionError, SQLAlchemyError) as e:
+            if raise_on_busy:
+                requeue_deferred = True
+                raise
+            _handle_execution_anomaly(self.control.system_manager, permit_ref, e)
+            if not job.is_terminal:
+                job.fail(e)
+                logger.error(f"[{job.job_id}] Worker execution failure: {e}", exc_info=True)
         except asyncio.CancelledError:
             await _kill_job_pids(self.control, job.job_id)
             if not job.is_terminal:
@@ -176,9 +228,66 @@ class JobWorker:
         finally:
             self.control.unregister_task(job.job_id)
             self.control.pop_pids(job.job_id)
-            if token_acquired:
+            if permit_ref is not None:
                 await self.control.release_resource_token(job.job_id)
-            await self.control.release_job(job.client_ip, content_hash, job.job_id, user_id=job.user_id)
+            if not requeue_deferred:
+                await self.control.release_job(job.client_ip, content_hash, job.job_id, user_id=job.user_id)
+            await job.flush_dispatch()
+
+    async def _run_stage(
+        self,
+        job: JobRecord,
+        idx: int,
+        total_stages: int,
+        stage: PipelineStage,
+        prev_output: Optional[str],
+        user_tier: UserTier,
+        timeout: float,
+    ) -> tuple[Optional[ResourcePermit], Optional[str]]:
+        label, stage_workload, stage_fn = stage
+        permit_ref: Optional[ResourcePermit] = None
+        async with self.control.pool_slot(stage_workload) as pool:
+            if await _is_canceled(job):
+                job.cancel()
+                return None, None
+            base_pct = int((idx / total_stages) * 95)
+            job.update(
+                base_pct,
+                f"Leasing resources ({stage_workload})",
+                JobStatus.LEASING,
+                metadata={"worker_pool": pool.name},
+            )
+            permit_workload = self._permit_workload(stage_workload, pool.name)
+            permit_ref = await self.control.acquire_resource_permit(
+                workload_type=permit_workload,
+                job_id=job.job_id,
+                user_tier=user_tier,
+                timeout=timeout,
+            )
+            if not permit_ref:
+                job.fail(AppError(f"Resource {stage_workload} capacity busy. Please retry.", status_code=503))
+                return None, None
+            if job.metadata is None:
+                job.metadata = {}
+            job.metadata["resource_permit"] = permit_ref
+            job.update(min(98, base_pct + 5), f"Running stage: {label}", JobStatus.PROCESSING)
+            stage_args = (prev_output,) if prev_output is not None else ()
+            try:
+                result = await self.runner.run(
+                    job,
+                    stage_fn,
+                    stage_args,
+                    {"resource_permit": permit_ref},
+                    register_pid=lambda pid, cmd: self.control.register_pid(job.job_id, pid, cmd),
+                    mark_complete=False,
+                )
+            finally:
+                await self.control.release_resource_token(job.job_id)
+            if not result or job.is_terminal:
+                return permit_ref, None
+            if permit_ref.gpu_enabled:
+                self.control.system_manager.record_device_success(permit_ref.breaker_device_key)
+            return permit_ref, result
 
     async def execute_pipeline(
         self,
@@ -191,50 +300,18 @@ class JobWorker:
             job.fail(AppError("Pipeline requires at least one stage", status_code=400))
             return None
         _init_job_telemetry(job)
-        active_token: bool = False
+        last_permit: Optional[ResourcePermit] = None
         user_tier = _resolve_user_tier(job)
         total_stages = len(stages)
         stage_output: Optional[str] = None
         try:
-            for idx, (label, stage_workload, stage_fn) in enumerate(stages):
-                async with self.control.pool_slot(stage_workload) as pool:
-                    if await _is_canceled(job):
-                        job.cancel()
-                        return None
-                    base_pct = int((idx / total_stages) * 95)
-                    job.update(
-                        base_pct,
-                        f"Leasing resources ({stage_workload})",
-                        JobStatus.LEASING,
-                        metadata={"worker_pool": pool.name},
-                    )
-                    lease = await self.control.acquire_resource_token(
-                        workload_type=stage_workload,
-                        job_id=job.job_id,
-                        user_tier=user_tier,
-                        timeout=timeout,
-                    )
-                    if not lease:
-                        job.fail(AppError(f"Resource {stage_workload} capacity busy. Please retry.", status_code=503))
-                        return None
-                    active_token = True
-                    job.update(min(98, base_pct + 5), f"Running stage: {label}", JobStatus.PROCESSING)
-                    stage_args = (stage_output,) if stage_output is not None else ()
-                    result = await self.runner.run(
-                        job,
-                        stage_fn,
-                        stage_args,
-                        register_pid=lambda pid, cmd: self.control.register_pid(job.job_id, pid, cmd),
-                        mark_complete=False,
-                    )
-                    await self.control.release_resource_token(job.job_id)
-                    active_token = False
-                    if not result or job.is_terminal:
-                        return None
-                    stage_output = result
+            for idx, stage in enumerate(stages):
+                last_permit, stage_output = await self._run_stage(
+                    job, idx, total_stages, stage, stage_output, user_tier, timeout
+                )
+                if stage_output is None:
+                    return None
 
-            if not stage_output:
-                return None
             job.update(99, "Committing artifacts", JobStatus.COMMITTING)
             await self.results.record_file(job, stage_output)
             job.complete(stage_output)
@@ -245,6 +322,7 @@ class JobWorker:
                 job.cancel()
             return None
         except Exception as e:
+            _handle_execution_anomaly(self.control.system_manager, last_permit, e)
             if not job.is_terminal:
                 job.fail(e)
                 logger.error(f"[{job.job_id}] Pipeline execution failure: {e}", exc_info=True)
@@ -252,6 +330,5 @@ class JobWorker:
         finally:
             self.control.unregister_task(job.job_id)
             self.control.pop_pids(job.job_id)
-            if active_token:
-                await self.control.release_resource_token(job.job_id)
             await self.control.release_job(job.client_ip, content_hash, job.job_id, user_id=job.user_id)
+            await job.flush_dispatch()

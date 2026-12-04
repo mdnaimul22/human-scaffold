@@ -1,4 +1,6 @@
 from __future__ import annotations
+import time
+import uuid
 from typing import Optional
 import redis.asyncio as aioredis
 from pydantic import TypeAdapter, ValidationError as PydanticValidationError
@@ -27,16 +29,20 @@ _DEDUP_RELEASE_LUA = (
 
 _QUOTA_ACQUIRE_LUA = (
     "local n = #KEYS\n"
+    "local ttl = tonumber(ARGV[n + 1])\n"
+    "local now_ts = tonumber(ARGV[n + 2])\n"
+    "local exp_ts = tonumber(ARGV[n + 3])\n"
+    "local member = ARGV[n + 4]\n"
     "for i = 1, n do\n"
-    "    local cur = tonumber(redis.call('GET', KEYS[i]) or '0')\n"
+    "    redis.call('ZREMRANGEBYSCORE', KEYS[i], '-inf', now_ts)\n"
+    "    local cur = tonumber(redis.call('ZCARD', KEYS[i]))\n"
     "    local lim = tonumber(ARGV[i])\n"
-    "    if cur >= lim then\n"
+    "    if cur >= lim and not redis.call('ZSCORE', KEYS[i], member) then\n"
     "        return {0, i}\n"
     "    end\n"
     "end\n"
-    "local ttl = tonumber(ARGV[n + 1])\n"
     "for i = 1, n do\n"
-    "    redis.call('INCR', KEYS[i])\n"
+    "    redis.call('ZADD', KEYS[i], exp_ts, member)\n"
     "    if ttl and ttl > 0 then\n"
     "        redis.call('EXPIRE', KEYS[i], ttl)\n"
     "    end\n"
@@ -44,12 +50,26 @@ _QUOTA_ACQUIRE_LUA = (
     "return {1, 0}"
 )
 
-_QUOTA_RELEASE_LUA = (
+_QUOTA_RENEW_LUA = (
+    "local exp_ts = tonumber(ARGV[1])\n"
+    "local ttl = tonumber(ARGV[2])\n"
+    "local member = ARGV[3]\n"
     "for i = 1, #KEYS do\n"
-    "    local cur = tonumber(redis.call('GET', KEYS[i]) or '0')\n"
-    "    if cur > 1 then\n"
-    "        redis.call('DECR', KEYS[i])\n"
-    "    else\n"
+    "    redis.call('ZADD', KEYS[i], 'XX', exp_ts, member)\n"
+    "    if ttl and ttl > 0 then\n"
+    "        redis.call('EXPIRE', KEYS[i], ttl)\n"
+    "    end\n"
+    "end\n"
+    "return 1"
+)
+
+_QUOTA_RELEASE_LUA = (
+    "local member = ARGV[1]\n"
+    "for i = 1, #KEYS do\n"
+    "    if member ~= '' then\n"
+    "        redis.call('ZREM', KEYS[i], member)\n"
+    "    end\n"
+    "    if tonumber(redis.call('ZCARD', KEYS[i])) == 0 then\n"
     "        redis.call('DEL', KEYS[i])\n"
     "    end\n"
     "end\n"
@@ -125,12 +145,16 @@ class RedisScripts:
         keys: tuple[str, ...],
         limits: tuple[int, ...],
         ttl: int = 1860,
+        member: str = "",
     ) -> tuple[bool, int]:
         if not keys or len(keys) != len(limits):
             raise ValidationError("keys and limits must be non-empty and equal length")
         client = self._pool.require_client()
         qualified = [self._pool.qualify(k) for k in keys]
-        args = [str(lim) for lim in limits] + [str(ttl)]
+        now_ts = time.time()
+        exp_ts = now_ts + max(1, ttl)
+        entry_id = member.strip() if member.strip() else uuid.uuid4().hex
+        args = [str(lim) for lim in limits] + [str(ttl), f"{now_ts:.3f}", f"{exp_ts:.3f}", entry_id]
         try:
             compiled = self._compile(client, _QUOTA_ACQUIRE_LUA)
             raw = await compiled(keys=qualified, args=args)
@@ -142,13 +166,30 @@ class RedisScripts:
             case _:
                 raise ValidationError("Unexpected acquire_concurrency_quota payload")
 
-    async def release_concurrency_quota(self, keys: tuple[str, ...]) -> None:
+    async def renew_concurrency_quota(
+        self,
+        keys: tuple[str, ...],
+        member: str,
+        ttl: int = 1860,
+    ) -> None:
+        if not keys or not member.strip():
+            return
+        client = self._pool.require_client()
+        qualified = [self._pool.qualify(k) for k in keys]
+        exp_ts = time.time() + max(1, ttl)
+        try:
+            compiled = self._compile(client, _QUOTA_RENEW_LUA)
+            await compiled(keys=qualified, args=[f"{exp_ts:.3f}", str(ttl), member.strip()])
+        except Exception as exc:
+            raise ExternalServiceError("Redis", f"Redis renew_concurrency_quota failed: {exc}") from exc
+
+    async def release_concurrency_quota(self, keys: tuple[str, ...], member: str = "") -> None:
         if not keys:
             return
         client = self._pool.require_client()
         qualified = [self._pool.qualify(k) for k in keys]
         try:
             compiled = self._compile(client, _QUOTA_RELEASE_LUA)
-            await compiled(keys=qualified, args=[])
+            await compiled(keys=qualified, args=[member.strip()])
         except Exception as exc:
             raise ExternalServiceError("Redis", f"Redis release_concurrency_quota failed: {exc}") from exc

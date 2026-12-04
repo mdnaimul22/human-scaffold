@@ -380,3 +380,58 @@ async def test_per_scope_sse_channel_isolates_workers_and_supports_sharded_pubsu
         await worker_a.stop()
         await worker_b.stop()
         await admin_w.stop()
+
+
+@pytest.mark.asyncio
+async def test_sse_validates_event_types_payload_size_and_replay_on_reconnect() -> None:
+    bus = _InMemoryRedisBus()
+    mgr = SseManager(redis_client=bus)
+    mgr.register_source(
+        "tx",
+        SseSourceSpec(name="chunks", description="Chunk updates", event_types=["partial", "done"]),
+    )
+    await mgr.start()
+
+    try:
+        # Unregistered event_type must fail fast
+        with pytest.raises(ValidationError):
+            await mgr.publish("tx", "chunks", "bogus_event", scope="s1")
+
+        # Oversized structured payload (>16KB) must be rejected
+        with pytest.raises(ValidationError):
+            await mgr.publish("tx", "chunks", "partial", scope="s1", payload={"blob": "x" * 17000})
+
+        ev1 = await mgr.publish("tx", "chunks", "partial", entity_id="1", scope="s1", payload={"text": "hello"})
+        ev2 = await mgr.publish("tx", "chunks", "done", entity_id="2", scope="s1", payload={"segments": [{"id": 1}]})
+        assert ev1.payload == {"text": "hello"}
+
+        app = FastAPI()
+
+        @app.get("/events")
+        async def stream(request: Request):
+            return mgr.create_response(request, "tx", scope="s1")
+
+        received_lines: list[str] = []
+
+        async def _reconnect() -> None:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                async with client.stream("GET", "/events", headers={"Last-Event-ID": ev1.id}) as resp:
+                    assert resp.status_code == 200
+                    async for line in resp.aiter_lines():
+                        received_lines.append(line)
+                        if "server_shutdown" in line:
+                            break
+
+        t = asyncio.create_task(_reconnect())
+        await asyncio.sleep(0.05)
+        await mgr.stop()
+        await asyncio.wait_for(t, timeout=3.0)
+
+        parsed = _parse_sse_chunks(received_lines)
+        assert [e.get("event") for e in parsed] == ["connected", "chunks.done", "shutdown"]
+        replayed = json.loads(parsed[1]["data"])
+        assert replayed["id"] == ev2.id
+        assert replayed["payload"] == {"segments": [{"id": 1}]}
+    finally:
+        await mgr.stop()

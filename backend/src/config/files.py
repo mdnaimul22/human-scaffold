@@ -112,6 +112,17 @@ def get_mtime(relative_path: str) -> float:
     return _abs(relative_path).stat().st_mtime
 
 
+def disk_usage_mb(relative_path: str) -> tuple[int, int, float]:
+    target = _abs(relative_path)
+    while not target.exists() and target != target.parent:
+        target = target.parent
+    stat = shutil.disk_usage(target)
+    free_mb = stat.free // (1024 * 1024)
+    total_mb = max(1, stat.total // (1024 * 1024))
+    used_pct = round(((stat.total - stat.free) / max(1, stat.total)) * 100.0, 1)
+    return free_mb, total_mb, used_pct
+
+
 def read_from_pos(relative_path: str, pos: int = 0) -> tuple[str, int]:
     with open(_abs(relative_path), "r", encoding="utf-8") as f:
         f.seek(pos)

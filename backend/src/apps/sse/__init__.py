@@ -12,6 +12,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "SseChannelSpec": ".schema",
     "SseChannelsConfig": ".schema",
     "SseEnvelope": ".schema",
+    "SseSnapshot": ".schema",
     "SseSourceSpec": ".schema",
     "SseStats": ".schema",
 }

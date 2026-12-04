@@ -16,15 +16,26 @@ _TRUSTED_NETWORKS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (
     ipaddress.ip_network("::1/128"),
 )
 
+_DEFAULT_NON_ENDPOINT_STRIKES: int = 2
+
 class IPReputationManager:
-    def __init__(self, storage_path: str = "data/waf/blacklist.json") -> None:
+    def __init__(
+        self,
+        storage_path: str = "data/waf/blacklist.json",
+        non_endpoint_strikes: int = _DEFAULT_NON_ENDPOINT_STRIKES,
+    ) -> None:
         self._storage_path = storage_path
         self._dir_path = storage_path.rsplit("/", 1)[0]
         ensure_dir(self._dir_path)
+        self._non_endpoint_strikes = max(2, non_endpoint_strikes)
         self._records: dict[str, BanRecord] = {}
         self._active_bans: set[str] = set()
         self._dirty: bool = False
         self._load()
+
+    @property
+    def non_endpoint_strikes(self) -> int:
+        return self._non_endpoint_strikes
 
     def _load(self) -> None:
         if not exists(self._storage_path):
@@ -62,7 +73,14 @@ class IPReputationManager:
             return False
         return ip in self._active_bans
 
-    def record_threat(self, ip: str, reason: str, strikes: int = 1, critical: bool = False) -> bool:
+    def record_threat(
+        self,
+        ip: str,
+        reason: str,
+        strikes: int = 1,
+        critical: bool = False,
+        non_endpoint: bool = False,
+    ) -> bool:
         if self.is_whitelisted(ip):
             return False
 
@@ -72,7 +90,8 @@ class IPReputationManager:
             record = BanRecord(ip=ip, strikes=0, banned_until=0.0, reason=reason, created_at=now)
             self._records[ip] = record
 
-        record.strikes += strikes
+        effective_strikes = max(strikes, self._non_endpoint_strikes) if non_endpoint else strikes
+        record.strikes += effective_strikes
         record.reason = reason
         self._dirty = True
 
@@ -95,6 +114,15 @@ class IPReputationManager:
             return True
 
         return False
+
+    def record_non_endpoint_probe(self, ip: str, path: str, strikes: int | None = None) -> bool:
+        requested = self._non_endpoint_strikes if strikes is None else strikes
+        return self.record_threat(
+            ip,
+            f"unwhitelisted_path:{path}",
+            strikes=requested,
+            non_endpoint=True,
+        )
 
     def ban(self, ip: str, duration_seconds: float, reason: str) -> None:
         if self.is_whitelisted(ip):

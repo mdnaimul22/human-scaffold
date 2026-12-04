@@ -31,6 +31,8 @@ from src.services.apps.sse import get_sse_service
 
 logger = setup_logger(boss_name="main.txt")
 db_manager = DatabaseManager()
+_embedded_worker_stop: asyncio.Event | None = None
+_embedded_worker_task: asyncio.Task[None] | None = None
 
 
 @retry_async_on_failure(
@@ -134,12 +136,27 @@ async def _shutdown_domain() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    global _embedded_worker_stop, _embedded_worker_task
     uvicorn_logging()
     await _startup_apps()
     await _startup_domain()
+    if Settings.JOB_EMBEDDED_WORKER:
+        _embedded_worker_stop = asyncio.Event()
+        _embedded_worker_task = asyncio.create_task(
+            get_job_manager().run_stream_worker(stop_event=_embedded_worker_stop)
+        )
+        logger.info("Embedded stream worker started inside API process")
     logger.info(f"🚀 {Settings.PROJECT_NAME} v{Settings.VERSION} started in {Settings.ENV} mode")
     yield
     logger.info("Shutting down application...")
+    if _embedded_worker_stop is not None and _embedded_worker_task is not None:
+        _embedded_worker_stop.set()
+        try:
+            await _embedded_worker_task
+        except asyncio.CancelledError:
+            pass
+        _embedded_worker_stop = None
+        _embedded_worker_task = None
     await _shutdown_domain()
     await _shutdown_apps()
     shutdown_logger()

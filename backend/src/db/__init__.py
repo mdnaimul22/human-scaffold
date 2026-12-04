@@ -27,6 +27,8 @@ from .sharding import clone_standalone_metadata, compute_shard_index, parse_url_
 from .system import (
     AuthSession,
     IdentityRepository,
+    Job,
+    JobRepository,
     RevokedToken,
     RevokedTokenRecord,
     RevokedTokenRepository,
@@ -66,6 +68,8 @@ __all__ = [
     # system
     "AuthSession",
     "IdentityRepository",
+    "Job",
+    "JobRepository",
     "RevokedToken",
     "RevokedTokenRecord",
     "RevokedTokenRepository",

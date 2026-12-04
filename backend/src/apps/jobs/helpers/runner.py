@@ -5,12 +5,15 @@ import os
 import signal
 import time
 from typing import Awaitable, Callable, Optional
+from sqlalchemy.exc import SQLAlchemyError
 from src.config import Settings, delete, exists, request_id_ctx, set_telemetry, setup_logger, sys_read_bytes
+from src.helpers import ExternalServiceError
 from src.schema import JobStatus
 from src.apps.system.schema.resource import ResourcePermit
 from .journal import JobRecord
 
 logger = setup_logger(Settings.LOG_DIR / "jobs.log", name="jobs.runner")
+_TRANSIENT_ERRORS: tuple[type[Exception], ...] = (ExternalServiceError, ConnectionError, SQLAlchemyError)
 
 def _command_matches(actual: list[str], expected: list[str]) -> bool:
     if len(actual) != len(expected):
@@ -124,6 +127,7 @@ class JobRunner:
         timeout: Optional[float] = None,
         register_pid: Optional[Callable[[int, list[str]], None]] = None,
         mark_complete: bool = True,
+        reraise_transient: bool = False,
     ) -> Optional[str]:
         effective_timeout = timeout or Settings.JOB_MAX_RUNTIME
         request_id_ctx.set(job.job_id)
@@ -135,7 +139,8 @@ class JobRunner:
             client_ip=job.client_ip,
             endpoint=f"job:{job.service_type}",
         )
-        job.started_at = time.monotonic()
+        job._started_mono = time.monotonic()
+        job.started_at = time.time()
         job.update(1, "Processing", JobStatus.PROCESSING)
 
         def on_progress(p: int, m: str, meta: Optional[dict] = None) -> None:
@@ -154,8 +159,9 @@ class JobRunner:
             )
             if mark_complete:
                 job.complete(output)
-            execution_ms = round((time.monotonic() - job.started_at) * 1000.0, 2)
-            queue_wait_ms = round((job.started_at - job.created_at) * 1000.0, 2)
+            mono_base = job._started_mono if job._started_mono is not None else time.monotonic()
+            execution_ms = round((time.monotonic() - mono_base) * 1000.0, 2)
+            queue_wait_ms = round(max(0.0, (job.started_at or time.time()) - job.created_at) * 1000.0, 2)
             logger.info(
                 f"{{finish}}-{job.job_id} in {execution_ms / 1000.0:.1f}s",
                 extra={
@@ -178,6 +184,14 @@ class JobRunner:
             job.fail(f"Job execution timed out after {effective_timeout}s")
             logger.error(f"{{timeout}}-{job.job_id}: {e}")
             _cleanup_partial_dir(job.job_id)
+            return None
+        except _TRANSIENT_ERRORS as exc:
+            _cleanup_partial_dir(job.job_id)
+            if reraise_transient:
+                logger.warning(f"{{transient}}-{job.job_id}: {exc}")
+                raise
+            job.fail(exc)
+            logger.error(f"{{failed}}-{job.job_id}: {exc}", exc_info=True)
             return None
         except Exception as e:
             job.fail(e)
