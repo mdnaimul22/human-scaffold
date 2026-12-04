@@ -53,3 +53,34 @@ flowchart TD
 4. **Zero-Credential HTTP-01 Simplicity**:
    - Requires zero AWS access keys or IAM credentials.
    - Operates through standard HTTP port 80 webroot challenges.
+
+## Public API & Usage Instructions
+
+### 1. Auditing & Issuing Certificates (`CertbotManager`)
+```python
+from src.apps.certbot import get_certbot_manager
+
+certbot = get_certbot_manager()
+
+# Fast (<1ms) local X.509 inspection without network calls
+bundle = certbot.get_certificate("api.example.com")
+if not bundle.is_valid or bundle.needs_renewal:
+    # Issues or renews via HTTP-01 webroot only when missing or days_remaining <= 30
+    bundle = certbot.ensure_certificate(
+        domain="api.example.com",
+        extra_domains=["www.example.com"],
+        dry_run=False,
+    )
+
+# Audit multiple domains at once
+report = certbot.audit_all(["api.example.com", "example.com"])
+```
+
+### 2. Configuration (`env/.env`)
+- `SSL_EMAIL` — ACME registration contact email
+- `BACKEND_DOMAIN`, `FRONTEND_DOMAIN` — target FQDNs audited/served with `NginxManager`
+
+## Verification
+```bash
+PYTHONPATH=. pytest tests/apps/certbot/ -v
+```

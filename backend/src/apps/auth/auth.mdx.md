@@ -82,6 +82,46 @@
 - Keep `Principal` and `TokenClaims` immutable (`frozen=True`) to avoid accidental state pollution across async handlers.
 - Preserve zero-comment and zero-docstring clean code rules inside Python implementations.
 
+## Usage Instructions
+
+### 1. Protecting FastAPI Routes (`src/routers/domain/`)
+`require_principal` (`get_current_user`) verifies the JWT signature and checks user status + token revocation via a single Redis `MGET` (`helpers/cache.py`), falling back to PostgreSQL only on cache misses:
+
+```python
+from fastapi import APIRouter, Depends
+from src.apps.auth import Principal, get_current_user, get_optional_user, require_scope
+
+router = APIRouter(prefix="/api/v1/orders", tags=["orders"])
+
+@router.get("/mine")
+async def my_orders(user: Principal = Depends(get_current_user)):
+    return {"user_id": user.user_id, "tier": user.tier}
+
+@router.get("/feed")
+async def public_feed(user: Principal | None = Depends(get_optional_user)):
+    return {"viewer": user.user_id if user else "anonymous"}
+
+@router.post("/admin/purge")
+async def purge(_admin: Principal = Depends(require_scope("admin"))):
+    return {"ok": True}
+```
+
+### 2. Programmatic Auth & Cache Invalidation
+```python
+from src.apps.auth import get_auth_manager, cache_revoked_jti, invalidate_user_cache
+
+auth_mgr = get_auth_manager()
+bundle = await auth_mgr.refresh_session(raw_refresh_token, session)
+
+# Whenever mutating a user's tier/status or revoking a token:
+await invalidate_user_cache(user_id)
+await cache_revoked_jti(claims.jti, claims.exp)
+```
+
+### 3. Configuration (`env/.env`)
+- `JWT_SECRET`, `ACCESS_TOKEN_EXPIRY_MINUTES`, `REFRESH_TOKEN_EXPIRY_HOURS`
+- `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ALLOWED_REDIRECT_HOSTS`
+
 ## Verification
 
 - Run AST architecture compliance linter:

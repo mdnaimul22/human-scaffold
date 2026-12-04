@@ -171,6 +171,26 @@
 - Maintain zero-comment, zero-docstring, zero-`pathlib.Path`, and strict Pydantic/type-hint rules across all Python files in `src/apps/git/`.
 - Always use the centralized logger configured for `logs/git.log`.
 
+## Usage Instructions
+
+### 1. Configuration (`env/.gitsync` & `data/gitsync/`)
+- Enable/configure global defaults in `env/.gitsync` (`GITSYNC_ENABLED`, `GIT_AUTO_COMMIT`, `GIT_AUTO_PUSH`, `GIT_BRANCH`, `SYNC_INTERVAL_MINUTES`).
+- Define per-project upstream sources, forward paths, and automation in `data/gitsync/<project_id>/` (`upstream.json`, `forward.json`, `automation.json`).
+
+### 2. Programmatic Sync & Hot-Reload Callbacks
+```python
+from src.apps.git import get_git_manager
+
+git_mgr = get_git_manager()
+
+# Register domain hot-reload callback before starting background workers
+git_mgr.register_sync_callback("app-sync", lambda res: print("Synced:", res.copied_targets))
+
+git_mgr.start_all()                 # Start background sync threads for enabled projects
+result = await git_mgr.sync_project_async("app-sync")
+git_mgr.stop_all()                  # Graceful shutdown
+```
+
 ## Verification
 
 - Run AST architecture compliance linter:

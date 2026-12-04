@@ -98,6 +98,24 @@
 - **SSL Certificate Provisioning:** When certbot generates certificates in `/etc/letsencrypt/live/<domain>/`, `Compiler.has_ssl()` returns `True`, switching the vhost template from bootstrap port 80 to port 443 SSL with automatic HTTPS redirection.
 - **ModSecurity Integration:** When `/etc/nginx/modsecurity_includes.conf` is detected on the host, WAF rules are automatically attached to the server blocks.
 
+## Usage Instructions
+
+### 1. Automatic Compilation & Reload
+`main.py` runs `NginxManager.setup_and_reload()` during startup; you can also invoke it manually after updating domains or certificates:
+
+```python
+from src.apps.nginx import get_nginx_manager
+
+nginx = get_nginx_manager()
+ok = nginx.setup_and_reload()   # Compiles vhosts -> deploys -> runs `nginx -t` -> reloads
+status = nginx.get_status()     # Inspect installed, running, config hash, active vhosts
+```
+
+### 2. Configuration (`env/.env`)
+- `BACKEND_DOMAIN`, `FRONTEND_DOMAIN`, `API_HOST`, `API_PORT`, `FRONTEND_PORT`
+- `NGINX_RATE_LIMIT_ZONE_SIZE`, `NGINX_RATE_LIMIT_RATE`, `NGINX_RATE_LIMIT_BURST`
+- `GOOGLE_VERIFICATION_CODE`
+
 ## Verification & Tests
 
 - **Unit Tests:** Located in `tests/apps/nginx/`:

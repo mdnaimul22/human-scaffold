@@ -41,6 +41,47 @@
 - **Zero-Trust `/system/status` Gate:** Accessible only when `Settings.is_development` is `True`, or the request arrives directly from loopback (`127.0.0.1` / `::1`) without reverse-proxy forwarding headers, or presents a valid admin JWT; returns HTTP `404` otherwise.
 - **Dependency Hygiene & Domain Neutrality:** `src/apps/system/` has zero domain-specific assumptions. Projects register domain workload profiles via `SystemManager.register_workload(WorkloadProfile(...))` and optional runtime GPU canaries via `SystemManager.set_gpu_capability_probe(...)`.
 
+## Usage Instructions
+
+### 1. Acquiring & Releasing Resource Permits (`SystemManager`)
+Always lease hardware capacity before running CPU/RAM/GPU-heavy tasks (automatic inside `JobWorker`, or manual for custom pipelines):
+
+```python
+from src.apps.system import UserTier, WorkloadProfile, get_system_manager
+
+sm = get_system_manager()
+
+# Optional: register a custom domain workload profile at startup
+sm.register_workload(WorkloadProfile(name="pdf_ocr", base_slots=4, min_threads=1, min_ram_mb=256))
+
+# Async context-managed lease or explicit acquire/release:
+permit = await sm.acquire_resource_permit("compute", job_id="job_1", user_tier=UserTier.PREMIUM, timeout=30.0)
+try:
+    # Inspect granted resources & thermal/VRAM fallback decision
+    threads = permit.allocated_threads
+    use_gpu = permit.gpu_enabled
+    # ... execute work ...
+    if use_gpu:
+        sm.record_device_success(permit.breaker_device_key)
+except Exception as exc:
+    if permit.gpu_enabled:
+        sm.record_device_failure(permit.breaker_device_key, str(exc))
+    raise
+finally:
+    sm.release_resource_permit(permit)
+```
+
+### 2. Telemetry & Capacity Queries
+- `sm.get_status_snapshot()` — full CPU, RAM, GPU, LoadLevel, budget, and ledger commitment snapshot (`GET /system/status`)
+- `sm.get_all_workload_capacities()` — live per-workload slot limits scaled by current `LoadLevel`
+- `sm.get_ledger_snapshot()` — active leases, committed compute threads (`committed_compute_threads`), RAM, and VRAM
+
+### 3. Configuration (`env/.system`, hot-reloaded at runtime)
+- **Ceilings & Reserve:** `SYSTEM_MAX_CPU_USAGE_PERCENT`, `SYSTEM_RESERVED_CPU_CORES`, `SYSTEM_MAX_RAM_USAGE_PERCENT`, `SYSTEM_MIN_FREE_RAM_MB`
+- **Pressure Thresholds:** `SYSTEM_CPU_{ELEVATED,CRITICAL,EMERGENCY}_PCT`, `SYSTEM_RAM_{ELEVATED,CRITICAL,EMERGENCY}_PCT`, `SYSTEM_RAM_*_FREE_MB`
+- **GPU Governance:** `SYSTEM_GPU_ENABLED`, `SYSTEM_GPU_MAX_TEMP_C`, `SYSTEM_GPU_MIN_FREE_VRAM_MB`, `SYSTEM_GPU_MAX_SESSIONS`, `SYSTEM_MAX_GPU_SLOTS`, `SYSTEM_MAX_ML_SLOTS`
+- **Tier Ratios:** `SYSTEM_TIER_{GUEST,REGISTERED,PREMIUM}_CPU_RATIO`, `SYSTEM_TIER_*_RAM_MB`, `SYSTEM_GPU_ALLOWED_TIERS`
+
 ## Verification
 
 - AST architecture compliance linter:

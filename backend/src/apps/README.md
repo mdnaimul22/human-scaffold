@@ -68,16 +68,19 @@ flowchart TD
 
 ## 2. Universal Subsystems Overview
 
-| Subsystem | Responsibility | Key Public Interface | Primary Storage / Manifest |
-|:---|:---|:---|:---|
-| [`auth/`](#1-auth-universal-identity--authorization-control-plane) | Cryptographic identity, RBAC, hardware tokens & session security | `AuthManager` / `get_auth_manager()` | In-memory vault / DB session |
-| [`system/`](#2-system-host-os-hardware-supervision--resource-bank) | Host OS metrics, CPU/RAM/ZRAM supervision & resource leasing | `SystemManager` / `get_system_manager()` | `/proc`, `/sys`, Linux kernel |
-| [`jobs/`](#3-jobs-priority-workload-factory--supervised-task-queue) | Multilane priority job queue, deduplication & SSE monitoring | `JobManager` / `get_job_manager()` | In-memory queue + events |
-| [`docker/`](#4-docker-universal-container-substrate--image-engine) | Declarative container lifecycle, health checks & image pulling | `DockerManager` / `get_docker_manager()` | `data/apps/docker/containers.json` |
-| [`certbot/`](#5-certbot-autonomous-pki--acme-certificate-plane) | Local X.509 inspection (< 1ms) & automated HTTP-01 ACME issuance | `CertbotManager` / `get_certbot_manager()` | `/etc/letsencrypt/live/` |
-| [`nginx/`](#6-nginx-dynamic-reverse-proxy--vhost-orchestrator) | Dynamic upstream balancing, vhost generation & zero-downtime reloads | `NginxManager` / `get_nginx_manager()` | `data/apps/nginx/vhosts.json` |
-| [`waf/`](#7-waf-adaptive-firewall-rate-limiter--ip-shield) | Sliding-window IP rate limiting, abuse detection & auto-banning | `WafManager` / `get_waf_manager()` | `data/waf/blacklist.json` |
-| [`git/`](#8-git-multi-repo-workspace--git-synchronizer) | Automated multi-repository workspace cloning, fetch & branch sync | `GitManager` / `get_git_manager()` | `data/gitsync/projects.json` |
+| Subsystem | Responsibility | Key Public Interface | Primary Storage / Manifest | Module Docs |
+|:---|:---|:---|:---|:---|
+| [`auth/`](#1-auth-universal-identity--authorization-control-plane) | Cryptographic identity, Redis-cached JWT verification, RBAC & session security | `AuthManager`, `get_current_user`, `require_scope` | PostgreSQL + Redis cache (`env/.env`) | [auth.mdx.md](auth/auth.mdx.md) |
+| [`system/`](#2-system-host-os-hardware-supervision--resource-bank) | Host OS metrics, CPU/RAM/GPU supervision, resource leasing & circuit breakers | `SystemManager` / `get_system_manager()` | `/proc`, `/sys`, NVML, `env/.system` | [system.mdx.md](system/system.mdx.md) |
+| [`jobs/`](#3-jobs-priority-workload-factory--supervised-task-queue) | Priority Redis Stream lanes, WFQ workers, dedup, cancel & SSE monitoring | `JobManager` / `get_job_manager()` | Redis Streams + PostgreSQL (`env/.env`) | [jobs.mdx.md](jobs/jobs.mdx.md) |
+| [`redis/`](redis/redis.mdx.md) | Async connection pool, streams (`xack_del`), atomic Lua dedup/quotas & Pub/Sub | `RedisManager` / `get_redis_manager()` | Redis (`env/.redis`) | [redis.mdx.md](redis/redis.mdx.md) |
+| [`sse/`](sse/sse.mdx.md) | Channel- and source-governed live Server-Sent Events backed by Redis Pub/Sub | `SseManager` / `get_sse_manager()` | `data/apps/sse/channels.json` (`env/.sse`) | [sse.mdx.md](sse/sse.mdx.md) |
+| [`docker/`](#4-docker-universal-container-substrate--image-engine) | Declarative container lifecycle, health checks & image pulling | `DockerManager` / `get_docker_manager()` | `data/apps/docker/containers.json` | [docker.mdx.md](docker/docker.mdx.md) |
+| [`certbot/`](#5-certbot-autonomous-pki--acme-certificate-plane) | Local X.509 inspection (< 1ms) & automated HTTP-01 ACME issuance | `CertbotManager` / `get_certbot_manager()` | `/etc/letsencrypt/live/` | [certbot.mdx.md](certbot/certbot.mdx.md) |
+| [`nginx/`](#6-nginx-dynamic-reverse-proxy--vhost-orchestrator) | Dynamic upstream balancing, vhost generation & zero-downtime reloads | `NginxManager` / `get_nginx_manager()` | `data/apps/nginx/` | [nginx.py.mdx.md](nginx/nginx.py.mdx.md) |
+| [`waf/`](#7-waf-adaptive-firewall-rate-limiter--ip-shield) | Sliding-window IP rate limiting, abuse detection & auto-banning | `WAFManager` | `data/waf/blacklist.json` | [waf.py.mdx.md](waf/waf.py.mdx.md) |
+| [`tunnel/`](tunnel/tunnel.mdx.md) | Public HTTPS reverse tunneling via Cloudflare or Tailscale | `TunnelManager` / `get_tunnel_manager()` | `data/apps/tunnel/state.json` (`env/.tunnel`) | [tunnel.mdx.md](tunnel/tunnel.mdx.md) |
+| [`git/`](#8-git-multi-repo-workspace--git-synchronizer) | Automated multi-repository workspace cloning, fetch & branch sync | `GitManager` / `get_git_manager()` | `data/gitsync/projects.json` (`env/.gitsync`) | [git.mdx.md](git/git.mdx.md) |
 
 ---
 

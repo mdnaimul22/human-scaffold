@@ -121,6 +121,30 @@
 - All persistent storage paths must resolve through `src.config` sandboxed filesystem functions.
 - Preserve zero-comment and zero-docstring clean code rules inside Python implementations.
 
+## Usage Instructions
+
+### 1. Automatic HTTP Middleware Protection
+`WAFManager` is automatically wired into the FastAPI request pipeline via `register_middleware()` (`src/helpers/middleware.py`) and started/stopped in `main.py` (`WAFManager().start_flush_task()` / `await WAFManager().shutdown()`).
+
+### 2. Programmatic Inspection & IP Ban Control
+```python
+from src.apps.waf import WAFManager
+
+waf = WAFManager()
+result = await waf.inspect(ip="203.0.113.10", path="/api/v1/reports", query="q=test", method="GET")
+if not result.allow:
+    # result.block (403) or result.rate_limit (429)
+    ...
+
+waf.ban_ip("203.0.113.10", duration_seconds=3600, reason="abuse")
+waf.unban_ip("203.0.113.10")
+stats = waf.get_stats()
+```
+
+### 3. Configuration (`env/.env`)
+- `WAF_ALLOWED_PREFIXES=/api/v1/,/health,/docs,/openapi.json,/_next/,/favicon,/static/` — allowed route prefixes
+- `WAF_HIGH_CAPACITY_PREFIXES=/_next/,/static/,/favicon.ico` — routes using the higher 300-token / 10 RPS bucket
+
 ## Verification
 
 - Run AST architecture compliance linter:

@@ -67,6 +67,44 @@ flowchart TD
 - `stop_all(self) -> None`: Gracefully stops all containers initiated by the manager instance.
 - `get_status(self, name: str) -> ContainerState`: Inspects real-time container status and socket responsiveness.
 
+## Usage Instructions
+
+### 1. Declaring Containers (`data/apps/docker/containers.json`)
+Add or edit entries in `data/apps/docker/containers.json`. Set `"enabled": true` for containers managed automatically at startup (`DockerManager().ensure_all()`):
+
+```json
+{
+    "name": "app-postgres",
+    "image": "postgres:16-alpine",
+    "port": 5432,
+    "host_port": 5432,
+    "bind_ip": "127.0.0.1",
+    "network_mode": "bridge",
+    "restart_policy": "unless-stopped",
+    "environment": { "POSTGRES_USER": "app", "POSTGRES_PASSWORD": "app", "POSTGRES_DB": "app" },
+    "volumes": { "app-postgres-data": "/var/lib/postgresql/data" },
+    "enabled": true,
+    "background_pull": false
+}
+```
+> Note: On hosts where `5432` or `6379` are already occupied, change `"host_port"` (e.g., `5434` / `6381`) and update `env/.db` / `env/.redis` to match. `ContainerEngine` probes `host_port` (not the internal container `port`).
+
+### 2. Programmatic Lifecycle Control
+```python
+from src.apps.docker import get_docker_manager
+
+docker = get_docker_manager()
+results = docker.ensure_all()            # Start all enabled specs in containers.json
+ok = docker.ensure_running("app-redis")  # Ensure a single container is healthy on its host_port
+state = docker.get_status("app-redis")   # Inspect ContainerState (status, port_open, is_running)
+docker.stop_container("app-redis")       # Stop a specific container
+```
+
+### 3. Verification
+```bash
+PYTHONPATH=. pytest tests/apps/docker/test_docker_container.py tests/apps/docker/test_docker_manager.py -v
+```
+
 ## Contracts & Invariants
 
 1. **Pure Universal Neutrality:** `src/apps/docker` contains no hardcoded references to any specific application or container name.

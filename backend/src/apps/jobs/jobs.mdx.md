@@ -119,6 +119,56 @@
 - All temporary files must use `src.config` sandboxed filesystem functions (`ensure_dir`, `write_text`, `delete`).
 - Preserve zero-comment and zero-docstring clean code rules inside Python implementations.
 
+## Usage Instructions
+
+### 1. Registering a Domain Job Handler
+Register your async handler in **both** `_startup_domain()` (`main.py`, for embedded worker/tests) and `_startup_domain_worker()` (`worker.py`, for dedicated worker pods):
+
+```python
+from src.apps import get_job_manager
+
+async def process_video(
+    target: str = "",
+    params: dict | None = None,
+    on_progress=None,
+    resource_permit=None,
+    **_extra,
+) -> str:
+    threads = resource_permit.allocated_threads if resource_permit else 1
+    if on_progress is not None:
+        on_progress(50, f"Encoding on {threads} thread(s)")
+    # ... do work ...
+    return ""  # or return artifact file path
+
+get_job_manager().register_handler("video_encode", process_video)
+```
+
+### 2. Submitting, Checking, and Canceling Jobs
+```python
+from src.apps import get_job_manager
+
+jm = get_job_manager()
+record = await jm.submit(
+    job_id="job_abc123",
+    service_type="video_encode",
+    client_ip=request.state.client_ip,
+    workload_type="compute",   # io | network | compute | ml | gpu | light | background
+    user_id=user.user_id,
+    target="input.mp4",
+    params={"preset": "fast"},
+    tier=user.tier,            # routes to premium > registered > guest Redis stream lane
+)
+
+progress = await jm.get_progress("job_abc123")
+await jm.cancel_job("job_abc123", reason="user_requested")
+```
+
+### 3. Running Workers & Built-in Routes
+- **Dedicated worker (recommended):** `python worker.py` (`JOB_EMBEDDED_WORKER=false` in `env/.env`)
+- **Embedded worker (local dev):** set `JOB_EMBEDDED_WORKER=true` in `env/.env` and run `python main.py`
+- **Built-in endpoints (`src/routers/apps/jobs.py`):** `GET /api/v1/jobs/{job_id}/status`, `POST /api/v1/jobs/{job_id}/cancel`, `GET /api/v1/jobs/{job_id}/events`
+- **Key settings (`env/.env`):** `MAX_CONCURRENT_JOBS`, `MAX_USER_CONCURRENT_JOBS`, `MAX_ACTIVE_JOBS_PER_IP`, `MAX_QUEUE_DEPTH`, `MAX_CONCURRENT_IO`, `MAX_CONCURRENT_COMPUTE`, `MAX_CONCURRENT_LIGHT`, `MAX_CONCURRENT_BACKGROUND`
+
 ## Verification
 
 - Run AST architecture compliance linter:
