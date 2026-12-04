@@ -26,11 +26,14 @@ backend/env/*
 !*.example
 !backend/env/*.example
 
-# Runtime data (keep agent definitions and declarative SSE channels)
+# Runtime data (keep agent definitions, declarative SSE channels, and docker container specs)
 backend/data/*
 !backend/data/agents/
 !backend/data/apps/
 backend/data/apps/*
+!backend/data/apps/docker/
+backend/data/apps/docker/*
+!backend/data/apps/docker/containers.json
 !backend/data/apps/sse/
 backend/data/apps/sse/*
 !backend/data/apps/sse/channels.json

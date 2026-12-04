@@ -1,0 +1,147 @@
+[
+    {
+        "name": "app-postgres",
+        "image": "postgres:16-alpine",
+        "port": 5432,
+        "host_port": 5432,
+        "bind_ip": "127.0.0.1",
+        "network_mode": "bridge",
+        "restart_policy": "unless-stopped",
+        "environment": {
+            "POSTGRES_USER": "app",
+            "POSTGRES_PASSWORD": "app",
+            "POSTGRES_DB": "app"
+        },
+        "volumes": {
+            "app-postgres-data": "/var/lib/postgresql/data"
+        },
+        "enabled": true,
+        "background_pull": false
+    },
+    {
+        "name": "app-redis",
+        "image": "redis:7-alpine",
+        "port": 6379,
+        "host_port": 6379,
+        "bind_ip": "127.0.0.1",
+        "network_mode": "bridge",
+        "restart_policy": "unless-stopped",
+        "command": "redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru",
+        "volumes": {
+            "app-redis-data": "/data"
+        },
+        "enabled": true,
+        "background_pull": false
+    },
+    {
+        "name": "app-pg-aux",
+        "image": "postgres:16-alpine",
+        "port": 5432,
+        "host_port": 5433,
+        "bind_ip": "127.0.0.1",
+        "network_mode": "bridge",
+        "restart_policy": "unless-stopped",
+        "command": "postgres -c max_connections=150 -c shared_buffers=128MB -c synchronous_commit=off",
+        "environment": {
+            "POSTGRES_USER": "app",
+            "POSTGRES_PASSWORD": "app",
+            "POSTGRES_DB": "app_aux"
+        },
+        "volumes": {
+            "app-pg-aux-data": "/var/lib/postgresql/data"
+        },
+        "enabled": false,
+        "background_pull": false
+    },
+    {
+        "name": "app-pgbouncer",
+        "image": "edoburu/pgbouncer:v1.23.1-p0",
+        "port": 6432,
+        "host_port": 6432,
+        "bind_ip": "127.0.0.1",
+        "network_mode": "host",
+        "restart_policy": "unless-stopped",
+        "volumes": {
+            "data/apps/docker/pgbouncer/pgbouncer.ini": "/etc/pgbouncer/pgbouncer.ini:ro",
+            "data/apps/docker/pgbouncer/userlist.txt": "/etc/pgbouncer/userlist.txt:ro"
+        },
+        "enabled": false,
+        "background_pull": false
+    },
+    {
+        "name": "app-pg-shard-0",
+        "image": "postgres:16-alpine",
+        "port": 5432,
+        "host_port": 5440,
+        "bind_ip": "127.0.0.1",
+        "network_mode": "bridge",
+        "restart_policy": "unless-stopped",
+        "environment": {
+            "POSTGRES_USER": "app",
+            "POSTGRES_PASSWORD": "app",
+            "POSTGRES_DB": "app_shard_0"
+        },
+        "volumes": {
+            "app-pg-shard-0-data": "/var/lib/postgresql/data"
+        },
+        "enabled": false,
+        "background_pull": false
+    },
+    {
+        "name": "app-pg-shard-1",
+        "image": "postgres:16-alpine",
+        "port": 5432,
+        "host_port": 5441,
+        "bind_ip": "127.0.0.1",
+        "network_mode": "bridge",
+        "restart_policy": "unless-stopped",
+        "environment": {
+            "POSTGRES_USER": "app",
+            "POSTGRES_PASSWORD": "app",
+            "POSTGRES_DB": "app_shard_1"
+        },
+        "volumes": {
+            "app-pg-shard-1-data": "/var/lib/postgresql/data"
+        },
+        "enabled": false,
+        "background_pull": false
+    },
+    {
+        "name": "app-pg-shard-2",
+        "image": "postgres:16-alpine",
+        "port": 5432,
+        "host_port": 5442,
+        "bind_ip": "127.0.0.1",
+        "network_mode": "bridge",
+        "restart_policy": "unless-stopped",
+        "environment": {
+            "POSTGRES_USER": "app",
+            "POSTGRES_PASSWORD": "app",
+            "POSTGRES_DB": "app_shard_2"
+        },
+        "volumes": {
+            "app-pg-shard-2-data": "/var/lib/postgresql/data"
+        },
+        "enabled": false,
+        "background_pull": false
+    },
+    {
+        "name": "app-pg-shard-3",
+        "image": "postgres:16-alpine",
+        "port": 5432,
+        "host_port": 5443,
+        "bind_ip": "127.0.0.1",
+        "network_mode": "bridge",
+        "restart_policy": "unless-stopped",
+        "environment": {
+            "POSTGRES_USER": "app",
+            "POSTGRES_PASSWORD": "app",
+            "POSTGRES_DB": "app_shard_3"
+        },
+        "volumes": {
+            "app-pg-shard-3-data": "/var/lib/postgresql/data"
+        },
+        "enabled": false,
+        "background_pull": false
+    }
+]
