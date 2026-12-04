@@ -1,0 +1,13 @@
+{
+  "backend_domain": "127.0.0.1",
+  "frontend_domain": "localhost",
+  "config_hash": "74788a5d55a1f21a20a4b4ded29513b0bc261ee08de0d9ddc3c6d08406aafb96",
+  "deployed_files": [
+    "/etc/nginx/sites-available/127.0.0.1",
+    "/etc/nginx/sites-available/localhost",
+    "/etc/nginx/snippets/bot_block.conf",
+    "/etc/nginx/sites-enabled/127.0.0.1",
+    "/etc/nginx/sites-enabled/localhost"
+  ],
+  "last_reloaded_at": "2026-12-03T18:03:43.341840+00:00"
+}
