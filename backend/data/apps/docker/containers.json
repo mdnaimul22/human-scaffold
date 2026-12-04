@@ -7,9 +7,9 @@
         "restart_policy": "unless-stopped",
         "stop_grace_period": 15,
         "environment": {
-            "POSTGRES_USER": "${POSTGRES_USER:-app}",
-            "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD:-app}",
-            "POSTGRES_DB": "${POSTGRES_DB:-app}"
+            "POSTGRES_USER": "${POSTGRES_USER}",
+            "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD}",
+            "POSTGRES_DB": "${POSTGRES_DB}"
         },
         "volumes": {
             "app-postgres-data": "/var/lib/postgresql/data"
@@ -39,8 +39,8 @@
         "restart_policy": "unless-stopped",
         "command": "postgres -c max_connections=150 -c shared_buffers=128MB -c synchronous_commit=off",
         "environment": {
-            "POSTGRES_USER": "${POSTGRES_USER:-app}",
-            "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD:-app}",
+            "POSTGRES_USER": "${POSTGRES_USER}",
+            "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD}",
             "POSTGRES_DB": "app_aux"
         },
         "volumes": {
@@ -69,8 +69,8 @@
         "host_port": 5440,
         "restart_policy": "unless-stopped",
         "environment": {
-            "POSTGRES_USER": "${POSTGRES_USER:-app}",
-            "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD:-app}",
+            "POSTGRES_USER": "${POSTGRES_USER}",
+            "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD}",
             "POSTGRES_DB": "app_shard_0"
         },
         "volumes": {
@@ -86,8 +86,8 @@
         "host_port": 5441,
         "restart_policy": "unless-stopped",
         "environment": {
-            "POSTGRES_USER": "${POSTGRES_USER:-app}",
-            "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD:-app}",
+            "POSTGRES_USER": "${POSTGRES_USER}",
+            "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD}",
             "POSTGRES_DB": "app_shard_1"
         },
         "volumes": {
@@ -103,8 +103,8 @@
         "host_port": 5442,
         "restart_policy": "unless-stopped",
         "environment": {
-            "POSTGRES_USER": "${POSTGRES_USER:-app}",
-            "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD:-app}",
+            "POSTGRES_USER": "${POSTGRES_USER}",
+            "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD}",
             "POSTGRES_DB": "app_shard_2"
         },
         "volumes": {
@@ -120,8 +120,8 @@
         "host_port": 5443,
         "restart_policy": "unless-stopped",
         "environment": {
-            "POSTGRES_USER": "${POSTGRES_USER:-app}",
-            "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD:-app}",
+            "POSTGRES_USER": "${POSTGRES_USER}",
+            "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD}",
             "POSTGRES_DB": "app_shard_3"
         },
         "volumes": {

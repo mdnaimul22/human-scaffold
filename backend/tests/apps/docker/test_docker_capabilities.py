@@ -15,19 +15,21 @@ from src.config import Settings, delete, parse_env_dict, read_text, write_text
 def test_docker_settings_and_example_template_parity() -> None:
     parsed = parse_env_dict("env/.docker.example")
     expected_keys = {
-        "DOCKER_CONFIG_FILE",
-        "DOCKER_AUTO_INSTALL",
-        "DOCKER_DEFAULT_NETWORK",
-        "DOCKER_DEFAULT_BIND_IP",
-        "DOCKER_EXTRA_HOSTS",
-        "DOCKER_STOP_ON_SHUTDOWN",
-        "DOCKER_STOP_TIMEOUT_SEC",
-        "DOCKER_PROBE_TIMEOUT_SEC",
+        "CONFIG_FILE",
+        "AUTO_INSTALL",
+        "DEFAULT_NETWORK",
+        "DEFAULT_BIND_IP",
+        "EXTRA_HOSTS",
+        "STOP_ON_SHUTDOWN",
+        "STOP_TIMEOUT_SEC",
+        "PROBE_TIMEOUT_SEC",
+        "POSTGRES_USER",
+        "POSTGRES_PASSWORD",
+        "POSTGRES_DB",
     }
     assert expected_keys.issubset(parsed.keys())
     for key in expected_keys:
         assert hasattr(Settings, key)
-    # Verify every setting in .docker.example has an explanatory '#' comment line above it (no inline '#')
     lines = read_text("env/.docker.example").splitlines()
     for idx, line in enumerate(lines):
         if "=" in line and not line.strip().startswith("#"):
@@ -35,7 +37,7 @@ def test_docker_settings_and_example_template_parity() -> None:
             assert idx > 0 and lines[idx - 1].strip().startswith("#")
 
 
-def test_docker_manager_applies_docker_settings_defaults_and_env_interpolation(
+def test_docker_manager_applies_docker_settings_defaults_and_settings_interpolation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     tag = uuid.uuid4().hex[:8]
@@ -48,9 +50,9 @@ def test_docker_manager_applies_docker_settings_defaults_and_env_interpolation(
                 "name": "app-postgres",
                 "image": "postgres:16-alpine",
                 "port": 5432,
-                "host_port": "${CUSTOM_PG_PORT:-5432}",
+                "host_port": "${CUSTOM_PG_PORT}",
                 "environment": {
-                    "POSTGRES_USER": "${CUSTOM_PG_USER:-app}"
+                    "POSTGRES_USER": "${CUSTOM_PG_USER}"
                 },
                 "enabled": true
             },
@@ -65,12 +67,12 @@ def test_docker_manager_applies_docker_settings_defaults_and_env_interpolation(
         ]
         """,
     )
-    monkeypatch.setattr(Settings, "DOCKER_DEFAULT_NETWORK", "custom-bridge")
-    monkeypatch.setattr(Settings, "DOCKER_DEFAULT_BIND_IP", "0.0.0.0")
-    monkeypatch.setattr(Settings, "DOCKER_EXTRA_HOSTS", "host.docker.internal:host-gateway")
-    monkeypatch.setenv("CUSTOM_PG_PORT", "5438")
-    monkeypatch.setenv("CUSTOM_PG_USER", "worker_user")
-    monkeypatch.delenv("UNSET_DISABLED_SECRET", raising=False)
+    monkeypatch.setattr(Settings, "DEFAULT_NETWORK", "custom-bridge")
+    monkeypatch.setattr(Settings, "DEFAULT_BIND_IP", "0.0.0.0")
+    monkeypatch.setattr(Settings, "EXTRA_HOSTS", "host.docker.internal:host-gateway")
+    monkeypatch.setattr(Settings, "CUSTOM_PG_PORT", "5438", raising=False)
+    monkeypatch.setattr(Settings, "CUSTOM_PG_USER", "worker_user", raising=False)
+    monkeypatch.delattr(Settings, "UNSET_DISABLED_SECRET", raising=False)
 
     DockerManager.reset_instance()
     try:
@@ -88,7 +90,7 @@ def test_docker_manager_applies_docker_settings_defaults_and_env_interpolation(
         delete(cfg_path)
 
 
-def test_docker_manager_fails_fast_when_required_placeholder_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_docker_manager_crashes_when_required_setting_missing(monkeypatch: pytest.MonkeyPatch) -> None:
     tag = uuid.uuid4().hex[:8]
     cfg_path = f"tmp/docker_cfg_{tag}.json"
     write_text(
@@ -104,17 +106,17 @@ def test_docker_manager_fails_fast_when_required_placeholder_missing(monkeypatch
         ]
         """,
     )
-    monkeypatch.delenv("REQUIRED_MISSING_VAR", raising=False)
+    monkeypatch.delattr(Settings, "REQUIRED_MISSING_VAR", raising=False)
     DockerManager.reset_instance()
     try:
-        mgr = DockerManager(config_path=cfg_path)
-        assert mgr.get_spec("app-missing") is None
+        with pytest.raises(ValueError, match="REQUIRED_MISSING_VAR"):
+            DockerManager(config_path=cfg_path)
     finally:
         DockerManager.reset_instance()
         delete(cfg_path)
 
 
-def test_stop_container_honors_spec_grace_period_or_docker_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_stop_container_and_shutdown_honor_docker_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     tag = uuid.uuid4().hex[:8]
     cfg_path = f"tmp/docker_cfg_{tag}.json"
     write_text(
@@ -126,7 +128,7 @@ def test_stop_container_honors_spec_grace_period_or_docker_setting(monkeypatch: 
         ]
         """,
     )
-    monkeypatch.setattr(Settings, "DOCKER_STOP_TIMEOUT_SEC", 25)
+    monkeypatch.setattr(Settings, "STOP_TIMEOUT_SEC", 25)
     DockerManager.reset_instance()
     try:
         mgr = DockerManager(config_path=cfg_path)
@@ -135,6 +137,17 @@ def test_stop_container_honors_spec_grace_period_or_docker_setting(monkeypatch: 
             mock_stop.assert_called_with("c-default", timeout=25)
             assert mgr.stop_container("c-grace") is True
             mock_stop.assert_called_with("c-grace", timeout=90)
+
+        mgr._started_by_us = {"c-default"}
+        monkeypatch.setattr(Settings, "STOP_ON_SHUTDOWN", False)
+        with patch.object(mgr, "stop_all") as mock_stop_all:
+            mgr.shutdown()
+            mock_stop_all.assert_not_called()
+
+        monkeypatch.setattr(Settings, "STOP_ON_SHUTDOWN", True)
+        with patch.object(mgr, "stop_all") as mock_stop_all:
+            mgr.shutdown()
+            mock_stop_all.assert_called_once()
     finally:
         DockerManager.reset_instance()
         delete(cfg_path)

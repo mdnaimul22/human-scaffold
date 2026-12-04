@@ -65,12 +65,13 @@ flowchart TD
 - `ensure_all(self) -> dict[str, bool]`: Bootstraps and health-checks all declared enabled containers.
 - `stop_container(self, name: str, timeout: int = 5) -> bool`: Gracefully stops and de-registers a managed container.
 - `stop_all(self) -> None`: Gracefully stops all containers initiated by the manager instance.
+- `shutdown(self) -> None`: Stops all containers initiated by the manager when `Settings.STOP_ON_SHUTDOWN` is `True`.
 - `get_status(self, name: str) -> ContainerState`: Inspects real-time container status and socket responsiveness.
 
 ## Usage Instructions
 
 ### 1. Configuration (`env/.docker`) & Manifest (`data/apps/docker/containers.json`)
-`DockerSettings` (`src/config/apps/docker.py`) loads `env/.docker` into `Settings` (`DOCKER_CONFIG_FILE`, `DOCKER_AUTO_INSTALL`, `DOCKER_DEFAULT_NETWORK`, `DOCKER_DEFAULT_BIND_IP`, `DOCKER_EXTRA_HOSTS`, `DOCKER_STOP_ON_SHUTDOWN`, `DOCKER_STOP_TIMEOUT_SEC`, `DOCKER_PROBE_TIMEOUT_SEC`).
+`DockerSettings` (`src/config/apps/docker.py`) loads `env/.docker` into `Settings` (`CONFIG_FILE`, `AUTO_INSTALL`, `DEFAULT_NETWORK`, `DEFAULT_BIND_IP`, `EXTRA_HOSTS`, `STOP_ON_SHUTDOWN`, `STOP_TIMEOUT_SEC`, `PROBE_TIMEOUT_SEC`).
 
 Add or edit entries in `data/apps/docker/containers.json`. Set `"enabled": true` for containers managed automatically at startup (`DockerManager().ensure_all()`):
 
@@ -82,13 +83,13 @@ Add or edit entries in `data/apps/docker/containers.json`. Set `"enabled": true`
     "host_port": 5432,
     "restart_policy": "unless-stopped",
     "stop_grace_period": 15,
-    "environment": { "POSTGRES_USER": "${POSTGRES_USER:-app}", "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD:-app}", "POSTGRES_DB": "${POSTGRES_DB:-app}" },
+    "environment": { "POSTGRES_USER": "${POSTGRES_USER}", "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD}", "POSTGRES_DB": "${POSTGRES_DB}" },
     "volumes": { "app-postgres-data": "/var/lib/postgresql/data" },
     "enabled": true,
     "background_pull": false
 }
 ```
-> Note: When `network_mode`, `bind_ip`, or `extra_hosts` are omitted from a spec, `DockerManager` inherits `DOCKER_DEFAULT_NETWORK` (auto-creating custom bridge networks such as `app-net` for container-to-container DNS), `DOCKER_DEFAULT_BIND_IP` (probing `127.0.0.1` automatically when set to `0.0.0.0`), and `DOCKER_EXTRA_HOSTS`. `${VAR}` / `${VAR:-default}` placeholders resolve dynamically from `os.environ` and `Settings`.
+> Note: When `network_mode`, `bind_ip`, or `extra_hosts` are omitted from a spec, `DockerManager` inherits `Settings.DEFAULT_NETWORK` (auto-creating custom bridge networks such as `app-net` for container-to-container DNS), `Settings.DEFAULT_BIND_IP` (probing `127.0.0.1` automatically when set to `0.0.0.0`), and `Settings.EXTRA_HOSTS`. `${VAR}` placeholders resolve strictly from `Settings` with zero fallbacks (missing variables on an enabled spec raise `ValueError`).
 
 ### 2. Programmatic Lifecycle Control
 ```python

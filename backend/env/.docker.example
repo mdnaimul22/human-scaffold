@@ -1,27 +1,36 @@
 # Docker / Kiri Container Substrate Configuration
-# Every setting below is loaded dynamically by src/config/apps/docker.py into Settings.
-# Put comments on their own line starting with '#' (inline trailing comments are not stripped).
+# Every setting below is loaded into Settings via src/config/apps/docker.py.
+# Write comments on their own '#' line above each variable (do not put trailing '#' after values).
 
-# Path (relative to backend/) to the declarative JSON list of managed containers
-DOCKER_CONFIG_FILE=data/apps/docker/containers.json
+# Path (relative to backend/) to the declarative container specification manifest
+CONFIG_FILE=data/apps/docker/containers.json
 
-# If true, automatically downloads and installs Kiri (https://runkiri.com/install.sh) when no CLI/daemon is found
-DOCKER_AUTO_INSTALL=false
+# Automatically install Kiri (https://runkiri.com/install.sh) when no container CLI/daemon is present (true | false)
+AUTO_INSTALL=false
 
-# Default container network attached when a spec omits network_mode (custom names like app-net enable container-to-container DNS)
-DOCKER_DEFAULT_NETWORK=app-net
+# Default container network when a spec omits network_mode (custom names like app-net enable container-to-container DNS)
+DEFAULT_NETWORK=app-net
 
 # Default host IP for port bindings when a spec omits bind_ip (127.0.0.1 = local-only; 0.0.0.0 or LAN/Tailscale IP = multi-server workers)
-DOCKER_DEFAULT_BIND_IP=127.0.0.1
+DEFAULT_BIND_IP=127.0.0.1
 
-# Comma-separated --add-host mappings injected when a spec omits extra_hosts (allows bridge containers to reach host services)
-DOCKER_EXTRA_HOSTS=host.docker.internal:host-gateway
+# Comma-separated --add-host mappings injected into non-host containers (allows bridge containers to reach host services)
+EXTRA_HOSTS=host.docker.internal:host-gateway
 
-# If true, main.py stops all containers started by DockerManager during application shutdown
-DOCKER_STOP_ON_SHUTDOWN=false
+# Stop all containers started by DockerManager during application shutdown (true | false)
+STOP_ON_SHUTDOWN=false
 
 # Default graceful shutdown timeout in seconds passed to `docker stop -t` when a spec omits stop_grace_period (1..300)
-DOCKER_STOP_TIMEOUT_SEC=10
+STOP_TIMEOUT_SEC=10
 
 # TCP socket probe timeout in seconds used when checking container port readiness (0.1..10.0)
-DOCKER_PROBE_TIMEOUT_SEC=0.5
+PROBE_TIMEOUT_SEC=0.5
+
+# Postgres container superuser name referenced by ${POSTGRES_USER} in containers.json
+POSTGRES_USER=app
+
+# Postgres container password referenced by ${POSTGRES_PASSWORD} in containers.json
+POSTGRES_PASSWORD=app
+
+# Default Postgres database name referenced by ${POSTGRES_DB} in containers.json
+POSTGRES_DB=app

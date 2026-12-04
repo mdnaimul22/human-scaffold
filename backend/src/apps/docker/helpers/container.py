@@ -160,7 +160,7 @@ class ContainerEngine:
             return state.is_running
 
         probe_host = _probe_host(spec.bind_ip)
-        probe_timeout = float(getattr(Settings, "DOCKER_PROBE_TIMEOUT_SEC", 0.5))
+        probe_timeout = Settings.PROBE_TIMEOUT_SEC
         for _ in range(max_retries):
             if is_port_open(h_port, host=probe_host, timeout=probe_timeout):
                 _sleep_interval(0.5)
@@ -180,7 +180,7 @@ class ContainerEngine:
     ) -> bool:
         h_port = _host_port(spec)
         probe_host = _probe_host(spec.bind_ip)
-        probe_timeout = float(getattr(Settings, "DOCKER_PROBE_TIMEOUT_SEC", 0.5))
+        probe_timeout = Settings.PROBE_TIMEOUT_SEC
         if h_port is not None and is_port_open(h_port, host=probe_host, timeout=probe_timeout):
             return True
 

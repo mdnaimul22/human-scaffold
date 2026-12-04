@@ -1,5 +1,4 @@
 from __future__ import annotations
-import os
 import re
 import threading
 from typing import Any, Callable, Optional
@@ -16,33 +15,22 @@ from .helpers import (
 
 logger = setup_logger(Settings.LOG_DIR / "docker.log", name="apps.docker.manager")
 
-_ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-(.*?))?\}")
+_ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
-def _resolve_var(key: str) -> Optional[str]:
-    if key in os.environ:
-        return os.environ[key]
-    val = getattr(Settings, key, None)
-    if val is None:
-        return None
+def _resolve_var(key: str) -> str:
+    if not hasattr(Settings, key):
+        raise ValueError(f"Unset required setting '{key}' in container specification")
+    val = getattr(Settings, key)
+    if val is None or val == "":
+        raise ValueError(f"Unset required setting '{key}' in container specification")
     if isinstance(val, bool):
         return "true" if val else "false"
     return str(val)
 
 
 def _interpolate_str(raw: str) -> str:
-    def _replace(match: re.Match[str]) -> str:
-        key, default = match.group(1), match.group(2)
-        resolved = _resolve_var(key)
-        if resolved is not None and resolved != "":
-            return resolved
-        if default is not None:
-            return default
-        if resolved is not None:
-            return resolved
-        raise ValueError(f"Unset required setting/env variable '{key}' in container specification")
-
-    return _ENV_PATTERN.sub(_replace, raw)
+    return _ENV_PATTERN.sub(lambda match: _resolve_var(match.group(1)), raw)
 
 
 def _interpolate_value(val: Any) -> Any:
@@ -67,11 +55,11 @@ def _is_entry_enabled(raw_entry: dict[str, Any]) -> bool:
 def _apply_docker_defaults(entry: dict[str, Any]) -> dict[str, Any]:
     out = dict(entry)
     if "network_mode" not in out:
-        out["network_mode"] = str(getattr(Settings, "DOCKER_DEFAULT_NETWORK", "app-net"))
+        out["network_mode"] = Settings.DEFAULT_NETWORK
     if "bind_ip" not in out:
-        out["bind_ip"] = str(getattr(Settings, "DOCKER_DEFAULT_BIND_IP", "127.0.0.1"))
+        out["bind_ip"] = Settings.DEFAULT_BIND_IP
     if "extra_hosts" not in out and out["network_mode"] not in ("host", "none"):
-        raw_hosts = str(getattr(Settings, "DOCKER_EXTRA_HOSTS", "")).strip()
+        raw_hosts = Settings.EXTRA_HOSTS.strip()
         if raw_hosts:
             out["extra_hosts"] = [h.strip() for h in raw_hosts.split(",") if h.strip()]
     return out
@@ -90,7 +78,7 @@ class DockerManager:
     def __init__(self, config_path: Optional[str] = None) -> None:
         if self._initialized:
             return
-        self._config_path = config_path or str(getattr(Settings, "DOCKER_CONFIG_FILE", "data/apps/docker/containers.json"))
+        self._config_path = config_path or Settings.CONFIG_FILE
         self._installer = Installer()
         self._images = ImagePuller()
         self._engine = ContainerEngine()
@@ -116,28 +104,22 @@ class DockerManager:
                     logger.warning(f"Failed to initialize containers config '{self._config_path}': {err}")
                 self._specs = {}
                 return
-            try:
-                raw_data = read_json(self._config_path)
-                if not isinstance(raw_data, list):
-                    CONTAINER_SPECS_ADAPTER.validate_python(raw_data)
-                    return
-                loaded: dict[str, ContainerSpec] = {}
-                for raw_entry in raw_data:
-                    if not isinstance(raw_entry, dict):
-                        continue
-                    try:
-                        if not _is_entry_enabled(raw_entry):
-                            continue
-                        resolved = _interpolate_value(_apply_docker_defaults(raw_entry))
-                        spec = CONTAINER_SPEC_ADAPTER.validate_python(resolved)
-                        if spec.enabled:
-                            loaded[spec.name] = spec
-                    except Exception as entry_err:
-                        logger.error(f"Skipping invalid container spec '{raw_entry.get('name', '?')}': {entry_err}")
-                self._specs = loaded
-                logger.debug(f"Loaded {len(self._specs)} container specifications.")
-            except Exception as err:
-                logger.error(f"Failed to parse containers config '{self._config_path}': {err}")
+            raw_data = read_json(self._config_path)
+            if not isinstance(raw_data, list):
+                CONTAINER_SPECS_ADAPTER.validate_python(raw_data)
+                return
+            loaded: dict[str, ContainerSpec] = {}
+            for raw_entry in raw_data:
+                if not isinstance(raw_entry, dict):
+                    raise ValueError(f"Invalid container spec entry in '{self._config_path}': expected object")
+                if not _is_entry_enabled(raw_entry):
+                    continue
+                resolved = _interpolate_value(_apply_docker_defaults(raw_entry))
+                spec = CONTAINER_SPEC_ADAPTER.validate_python(resolved)
+                if spec.enabled:
+                    loaded[spec.name] = spec
+            self._specs = loaded
+            logger.debug(f"Loaded {len(self._specs)} container specifications.")
 
     def get_spec(self, name: str) -> Optional[ContainerSpec]:
         with self._lock:
@@ -162,7 +144,7 @@ class DockerManager:
             logger.warning(f"No container specification found for '{name}'.")
             return False
 
-        if not self._installer.ensure_ready(auto_install=bool(getattr(Settings, "DOCKER_AUTO_INSTALL", False))):
+        if not self._installer.ensure_ready(auto_install=Settings.AUTO_INSTALL):
             logger.warning("Docker host engine is not available.")
             return False
 
@@ -190,7 +172,7 @@ class DockerManager:
 
     def stop_container(self, name: str, timeout: Optional[int] = None) -> bool:
         spec = self.get_spec(name)
-        default_timeout = int(getattr(Settings, "DOCKER_STOP_TIMEOUT_SEC", 10))
+        default_timeout = Settings.STOP_TIMEOUT_SEC
         eff_timeout = timeout if timeout is not None else (spec.stop_grace_period if (spec and spec.stop_grace_period is not None) else default_timeout)
         stopped = self._engine.stop(name, timeout=eff_timeout)
         if stopped:
@@ -204,6 +186,10 @@ class DockerManager:
         for name in to_stop:
             self.stop_container(name)
         logger.info("All Docker managed containers stopped.")
+
+    def shutdown(self) -> None:
+        if Settings.STOP_ON_SHUTDOWN:
+            self.stop_all()
 
     def get_status(self, name: str) -> ContainerState:
         spec = self.get_spec(name)
