@@ -1,0 +1,27 @@
+# Docker / Kiri Container Substrate Configuration
+# Every setting below is loaded dynamically by src/config/apps/docker.py into Settings.
+# Put comments on their own line starting with '#' (inline trailing comments are not stripped).
+
+# Path (relative to backend/) to the declarative JSON list of managed containers
+DOCKER_CONFIG_FILE=data/apps/docker/containers.json
+
+# If true, automatically downloads and installs Kiri (https://runkiri.com/install.sh) when no CLI/daemon is found
+DOCKER_AUTO_INSTALL=false
+
+# Default container network attached when a spec omits network_mode (custom names like app-net enable container-to-container DNS)
+DOCKER_DEFAULT_NETWORK=app-net
+
+# Default host IP for port bindings when a spec omits bind_ip (127.0.0.1 = local-only; 0.0.0.0 or LAN/Tailscale IP = multi-server workers)
+DOCKER_DEFAULT_BIND_IP=127.0.0.1
+
+# Comma-separated --add-host mappings injected when a spec omits extra_hosts (allows bridge containers to reach host services)
+DOCKER_EXTRA_HOSTS=host.docker.internal:host-gateway
+
+# If true, main.py stops all containers started by DockerManager during application shutdown
+DOCKER_STOP_ON_SHUTDOWN=false
+
+# Default graceful shutdown timeout in seconds passed to `docker stop -t` when a spec omits stop_grace_period (1..300)
+DOCKER_STOP_TIMEOUT_SEC=10
+
+# TCP socket probe timeout in seconds used when checking container port readiness (0.1..10.0)
+DOCKER_PROBE_TIMEOUT_SEC=0.5
