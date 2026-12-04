@@ -77,23 +77,17 @@ Add or edit entries in `data/apps/docker/containers.json`. Set `"enabled": true`
     "name": "app-postgres",
     "image": "postgres:16-alpine",
     "port": 5432,
-    "host_port": "${DOCKER_POSTGRES_PORT:-5432}",
-    "bind_ip": "${DOCKER_BIND_IP:-127.0.0.1}",
-    "network_mode": "${DOCKER_NETWORK:-app-net}",
-    "extra_hosts": ["host.docker.internal:host-gateway"],
+    "host_port": 5432,
+    "bind_ip": "127.0.0.1",
+    "network_mode": "bridge",
     "restart_policy": "unless-stopped",
-    "stop_grace_period": 15,
-    "environment": {
-        "POSTGRES_USER": "${POSTGRES_USER:-app}",
-        "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD:-app}",
-        "POSTGRES_DB": "${POSTGRES_DB:-app}"
-    },
+    "environment": { "POSTGRES_USER": "app", "POSTGRES_PASSWORD": "app", "POSTGRES_DB": "app" },
     "volumes": { "app-postgres-data": "/var/lib/postgresql/data" },
     "enabled": true,
     "background_pull": false
 }
 ```
-> Note: `DockerManager.reload_specs()` interpolates `${VAR}` / `${VAR:-default}` placeholders from `env/.db` (and `os.environ`), auto-creates custom bridge networks (`app-net`) so containers (`app-postgres`, `app-redis`, `app-dbx`) resolve each other by DNS name, passes `extra_hosts` (`--add-host`), probes `127.0.0.1` when `DOCKER_BIND_IP=0.0.0.0` (multi-server worker access), and honors `stop_grace_period` on shutdown.
+> Note: On hosts where `5432` or `6379` are already occupied, change `"host_port"` (e.g., `5434` / `6381`) and update `env/.db` / `env/.redis` to match. `ContainerEngine` probes `host_port` (not the internal container `port`).
 
 ### 2. Programmatic Lifecycle Control
 ```python

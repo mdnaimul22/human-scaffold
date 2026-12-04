@@ -3,16 +3,14 @@
         "name": "app-postgres",
         "image": "postgres:16-alpine",
         "port": 5432,
-        "host_port": "${DOCKER_POSTGRES_PORT:-5432}",
-        "bind_ip": "${DOCKER_BIND_IP:-127.0.0.1}",
-        "network_mode": "${DOCKER_NETWORK:-app-net}",
-        "extra_hosts": ["host.docker.internal:host-gateway"],
+        "host_port": 5432,
+        "bind_ip": "127.0.0.1",
+        "network_mode": "bridge",
         "restart_policy": "unless-stopped",
-        "stop_grace_period": 15,
         "environment": {
-            "POSTGRES_USER": "${POSTGRES_USER:-app}",
-            "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD:-app}",
-            "POSTGRES_DB": "${POSTGRES_DB:-app}"
+            "POSTGRES_USER": "app",
+            "POSTGRES_PASSWORD": "app",
+            "POSTGRES_DB": "app"
         },
         "volumes": {
             "app-postgres-data": "/var/lib/postgresql/data"
@@ -24,12 +22,10 @@
         "name": "app-redis",
         "image": "redis:7-alpine",
         "port": 6379,
-        "host_port": "${DOCKER_REDIS_PORT:-6379}",
-        "bind_ip": "${DOCKER_BIND_IP:-127.0.0.1}",
-        "network_mode": "${DOCKER_NETWORK:-app-net}",
-        "extra_hosts": ["host.docker.internal:host-gateway"],
+        "host_port": 6379,
+        "bind_ip": "127.0.0.1",
+        "network_mode": "bridge",
         "restart_policy": "unless-stopped",
-        "stop_grace_period": 10,
         "command": "redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru",
         "volumes": {
             "app-redis-data": "/data"
@@ -38,37 +34,17 @@
         "background_pull": false
     },
     {
-        "name": "app-dbx",
-        "image": "t8y2/dbx:latest",
-        "port": 4224,
-        "host_port": "${DOCKER_DBX_PORT:-4224}",
-        "bind_ip": "127.0.0.1",
-        "network_mode": "${DOCKER_NETWORK:-app-net}",
-        "extra_hosts": ["host.docker.internal:host-gateway"],
-        "restart_policy": "unless-stopped",
-        "stop_grace_period": 90,
-        "environment": {
-            "DBX_PASSWORD": "${DBX_PASSWORD}",
-            "DBX_BACKUP_ROOT": "/app/backups"
-        },
-        "volumes": {
-            "dbx-data": "/app/data",
-            "dbx-backups": "/app/backups"
-        },
-        "enabled": "${DOCKER_DBX_ENABLED:-false}",
-        "background_pull": true
-    },
-    {
         "name": "app-pg-aux",
         "image": "postgres:16-alpine",
         "port": 5432,
         "host_port": 5433,
-        "bind_ip": "${DOCKER_BIND_IP:-127.0.0.1}",
-        "network_mode": "${DOCKER_NETWORK:-app-net}",
+        "bind_ip": "127.0.0.1",
+        "network_mode": "bridge",
         "restart_policy": "unless-stopped",
+        "command": "postgres -c max_connections=150 -c shared_buffers=128MB -c synchronous_commit=off",
         "environment": {
-            "POSTGRES_USER": "${POSTGRES_USER:-app}",
-            "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD:-app}",
+            "POSTGRES_USER": "app",
+            "POSTGRES_PASSWORD": "app",
             "POSTGRES_DB": "app_aux"
         },
         "volumes": {
@@ -82,8 +58,8 @@
         "image": "edoburu/pgbouncer:v1.23.1-p0",
         "port": 6432,
         "host_port": 6432,
-        "bind_ip": "${DOCKER_BIND_IP:-127.0.0.1}",
-        "network_mode": "${DOCKER_NETWORK:-app-net}",
+        "bind_ip": "127.0.0.1",
+        "network_mode": "host",
         "restart_policy": "unless-stopped",
         "volumes": {
             "data/apps/docker/pgbouncer/pgbouncer.ini": "/etc/pgbouncer/pgbouncer.ini:ro",
@@ -97,12 +73,12 @@
         "image": "postgres:16-alpine",
         "port": 5432,
         "host_port": 5440,
-        "bind_ip": "${DOCKER_BIND_IP:-127.0.0.1}",
-        "network_mode": "${DOCKER_NETWORK:-app-net}",
+        "bind_ip": "127.0.0.1",
+        "network_mode": "bridge",
         "restart_policy": "unless-stopped",
         "environment": {
-            "POSTGRES_USER": "${POSTGRES_USER:-app}",
-            "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD:-app}",
+            "POSTGRES_USER": "app",
+            "POSTGRES_PASSWORD": "app",
             "POSTGRES_DB": "app_shard_0"
         },
         "volumes": {
@@ -116,12 +92,12 @@
         "image": "postgres:16-alpine",
         "port": 5432,
         "host_port": 5441,
-        "bind_ip": "${DOCKER_BIND_IP:-127.0.0.1}",
-        "network_mode": "${DOCKER_NETWORK:-app-net}",
+        "bind_ip": "127.0.0.1",
+        "network_mode": "bridge",
         "restart_policy": "unless-stopped",
         "environment": {
-            "POSTGRES_USER": "${POSTGRES_USER:-app}",
-            "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD:-app}",
+            "POSTGRES_USER": "app",
+            "POSTGRES_PASSWORD": "app",
             "POSTGRES_DB": "app_shard_1"
         },
         "volumes": {
@@ -135,12 +111,12 @@
         "image": "postgres:16-alpine",
         "port": 5432,
         "host_port": 5442,
-        "bind_ip": "${DOCKER_BIND_IP:-127.0.0.1}",
-        "network_mode": "${DOCKER_NETWORK:-app-net}",
+        "bind_ip": "127.0.0.1",
+        "network_mode": "bridge",
         "restart_policy": "unless-stopped",
         "environment": {
-            "POSTGRES_USER": "${POSTGRES_USER:-app}",
-            "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD:-app}",
+            "POSTGRES_USER": "app",
+            "POSTGRES_PASSWORD": "app",
             "POSTGRES_DB": "app_shard_2"
         },
         "volumes": {
@@ -154,12 +130,12 @@
         "image": "postgres:16-alpine",
         "port": 5432,
         "host_port": 5443,
-        "bind_ip": "${DOCKER_BIND_IP:-127.0.0.1}",
-        "network_mode": "${DOCKER_NETWORK:-app-net}",
+        "bind_ip": "127.0.0.1",
+        "network_mode": "bridge",
         "restart_policy": "unless-stopped",
         "environment": {
-            "POSTGRES_USER": "${POSTGRES_USER:-app}",
-            "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD:-app}",
+            "POSTGRES_USER": "app",
+            "POSTGRES_PASSWORD": "app",
             "POSTGRES_DB": "app_shard_3"
         },
         "volumes": {
