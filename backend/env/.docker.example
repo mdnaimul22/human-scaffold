@@ -8,13 +8,15 @@ CONFIG_FILE=data/apps/docker/containers.json
 # Automatically install Kiri (https://runkiri.com/install.sh) when no container CLI/daemon is present (true | false)
 AUTO_INSTALL=false
 
-# Default container network when a spec omits network_mode (custom names like app-net enable container-to-container DNS)
+# Default network_mode when a spec omits it:
+#   bridge = Docker/Kiri default bridge (no container-to-container DNS) | host = --net host (shares host network, ignores -p & extra_hosts)
+#   none = isolated without network | <custom-name> (e.g. app-net) = auto-created bridge network with container-to-container DNS
 DEFAULT_NETWORK=app-net
 
-# Default host IP for port bindings when a spec omits bind_ip (127.0.0.1 = local-only; 0.0.0.0 or LAN/Tailscale IP = multi-server workers)
+# Default host IP for port bindings when a spec omits bind_ip (127.0.0.1 = local-only; 0.0.0.0 = all interfaces; or LAN/Tailscale IP)
 DEFAULT_BIND_IP=127.0.0.1
 
-# Comma-separated --add-host mappings injected into non-host containers (allows bridge containers to reach host services)
+# Comma-separated --add-host mappings injected into non-host/non-none containers (e.g. host.docker.internal:host-gateway; leave empty to disable)
 EXTRA_HOSTS=host.docker.internal:host-gateway
 
 # Stop all containers started by DockerManager during application shutdown (true | false)

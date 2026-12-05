@@ -29,7 +29,7 @@ def _probe_host(bind_ip: str) -> str:
 
 def _host_port(spec: ContainerSpec) -> Optional[int]:
     """Return the host-side TCP port where the container is exposed."""
-    if spec.port is None:
+    if spec.port is None or spec.network_mode == "none":
         return None
     if spec.network_mode == "host":
         return spec.port
@@ -126,8 +126,8 @@ class ContainerEngine:
             "--restart", spec.restart_policy,
         ]
         h_port = _host_port(spec)
-        if spec.network_mode == "host":
-            cmd.extend(["--net", "host"])
+        if spec.network_mode in ("host", "none"):
+            cmd.extend(["--net", spec.network_mode])
         else:
             if spec.network_mode != "bridge":
                 cmd.extend(["--net", spec.network_mode])
