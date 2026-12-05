@@ -1,7 +1,6 @@
 from __future__ import annotations
-import re
 import threading
-from typing import Any, Callable, Optional
+from typing import Callable, Optional
 from src.config import Settings, exists, read_json, setup_logger, write_json
 from .helpers import (
     ContainerSpec,
@@ -17,66 +16,20 @@ from .helpers import (
 
 logger = setup_logger(Settings.LOG_DIR / "docker.log", name="apps.docker.manager")
 
-_ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
-
-
-def _resolve_var(key: str) -> str:
-    if not hasattr(Settings, key):
-        raise ValueError(f"Unset required setting '{key}' in container specification")
-    val = getattr(Settings, key)
-    if val is None or val == "":
-        raise ValueError(f"Unset required setting '{key}' in container specification")
-    if isinstance(val, bool):
-        return "true" if val else "false"
-    return str(val)
-
-
-def _interpolate_str(raw: str) -> str:
-    return _ENV_PATTERN.sub(lambda match: _resolve_var(match.group(1)), raw)
-
-
-def _interpolate_value(val: Any) -> Any:
-    if isinstance(val, str):
-        return _interpolate_str(val)
-    if isinstance(val, list):
-        return [_interpolate_value(item) for item in val]
-    if isinstance(val, dict):
-        return {k: _interpolate_value(v) for k, v in val.items()}
-    return val
-
-
-def _is_entry_enabled(raw_entry: dict[str, Any]) -> bool:
-    raw_enabled = raw_entry.get("enabled", True)
-    if isinstance(raw_enabled, bool):
-        return raw_enabled
-    if isinstance(raw_enabled, str):
-        return _interpolate_str(raw_enabled).strip().lower() in ("1", "true", "yes", "on")
-    return bool(raw_enabled)
-
-
-def _resolve_entry(entry: dict[str, Any]) -> dict[str, Any]:
-    resolved = _interpolate_value(entry)
-    if "extra_hosts" not in resolved and resolved.get("network_mode") not in ("host", "none"):
-        raw_hosts = Settings.EXTRA_HOSTS.strip()
-        if raw_hosts:
-            resolved["extra_hosts"] = [h.strip() for h in raw_hosts.split(",") if h.strip()]
-    return resolved
-
 
 class DockerManager:
     _instance: Optional[DockerManager] = None
     _initialized: bool = False
 
-    def __new__(cls, *args: Any, **kwargs: Any) -> DockerManager:
+    def __new__(cls) -> DockerManager:
         if cls._instance is None:
             cls._instance = super().__new__(cls)
             cls._instance._initialized = False
         return cls._instance
 
-    def __init__(self, config_path: Optional[str] = None) -> None:
+    def __init__(self) -> None:
         if self._initialized:
             return
-        self._config_path = config_path or Settings.CONFIG_FILE
         self._installer = Installer()
         self._images = ImagePuller()
         self._engine = ContainerEngine()
@@ -93,29 +46,31 @@ class DockerManager:
         cls._initialized = False
 
     def reload_specs(self) -> None:
+        config_path = Settings.CONFIG_FILE
         with self._lock:
-            if not exists(self._config_path):
+            if not exists(config_path):
                 try:
-                    write_json(self._config_path, [])
-                    logger.info(f"Initialized empty containers config file '{self._config_path}'.")
+                    write_json(config_path, [])
+                    logger.info(f"Initialized empty containers config file '{config_path}'.")
                 except Exception as err:
-                    logger.warning(f"Failed to initialize containers config '{self._config_path}': {err}")
+                    logger.warning(f"Failed to initialize containers config '{config_path}': {err}")
                 self._specs = {}
                 return
-            raw_data = read_json(self._config_path)
+            raw_data = read_json(config_path)
             if not isinstance(raw_data, list):
                 CONTAINER_SPECS_ADAPTER.validate_python(raw_data)
                 return
+            default_hosts = [h.strip() for h in Settings.EXTRA_HOSTS.split(",") if h.strip()]
             loaded: dict[str, ContainerSpec] = {}
             for raw_entry in raw_data:
                 if not isinstance(raw_entry, dict):
-                    raise ValueError(f"Invalid container spec entry in '{self._config_path}': expected object")
-                if not _is_entry_enabled(raw_entry):
+                    raise ValueError(f"Invalid container spec entry in '{config_path}': expected object")
+                if not raw_entry.get("enabled", True):
                     continue
-                resolved = _resolve_entry(raw_entry)
-                spec = CONTAINER_SPEC_ADAPTER.validate_python(resolved)
-                if spec.enabled:
-                    loaded[spec.name] = spec
+                spec = CONTAINER_SPEC_ADAPTER.validate_python(raw_entry)
+                if not spec.extra_hosts and default_hosts and spec.network_mode not in ("host", "none"):
+                    spec = spec.model_copy(update={"extra_hosts": default_hosts})
+                loaded[spec.name] = spec
             self._specs = loaded
             logger.debug(f"Loaded {len(self._specs)} container specifications.")
 

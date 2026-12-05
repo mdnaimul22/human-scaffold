@@ -91,7 +91,7 @@ Copy `data/apps/docker/containers.json.example` to `data/apps/docker/containers.
     "background_pull": false
 }
 ```
-> Note: `ContainerSpec` requires explicit `bind_ip` (e.g. `127.0.0.1`, `0.0.0.0`, or host LAN IP) and `network_mode` (`bridge`, `host`, `none`, or a custom bridge like `app-net`) per container in `containers.json` (zero hardcoded Python fallbacks). For non-`host` / non-`none` containers without explicit `extra_hosts`, `DockerManager` injects `Settings.EXTRA_HOSTS`. Optional `${VAR}` placeholders resolve strictly from `Settings` (missing variables raise `ValueError`).
+> Note: `ContainerSpec` requires explicit `bind_ip` (e.g. `127.0.0.1`, `0.0.0.0`, or host LAN IP) and `network_mode` (`bridge`, `host`, `none`, or a custom bridge like `app-net`) per container in `containers.json` (zero hardcoded Python fallbacks). For non-`host` / non-`none` containers without explicit `extra_hosts`, `DockerManager` injects `Settings.EXTRA_HOSTS`.
 
 ### 2. Programmatic Lifecycle Control
 ```python

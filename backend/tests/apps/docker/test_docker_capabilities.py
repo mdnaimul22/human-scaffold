@@ -39,7 +39,7 @@ def test_docker_settings_and_example_template_parity() -> None:
     assert read_text("data/apps/docker/containers.json.example").strip().startswith("[")
 
 
-def test_docker_manager_per_container_network_extra_hosts_and_settings_interpolation(
+def test_docker_manager_per_container_network_and_extra_hosts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     tag = uuid.uuid4().hex[:8]
@@ -52,11 +52,11 @@ def test_docker_manager_per_container_network_extra_hosts_and_settings_interpola
                 "name": "app-postgres",
                 "image": "postgres:16-alpine",
                 "port": 5432,
-                "host_port": "${CUSTOM_PG_PORT}",
+                "host_port": 5438,
                 "bind_ip": "0.0.0.0",
                 "network_mode": "custom-bridge",
                 "environment": {
-                    "POSTGRES_USER": "${CUSTOM_PG_USER}"
+                    "POSTGRES_USER": "worker_user"
                 },
                 "enabled": true
             },
@@ -70,22 +70,17 @@ def test_docker_manager_per_container_network_extra_hosts_and_settings_interpola
             {
                 "name": "app-disabled",
                 "image": "alpine:latest",
-                "environment": {
-                    "SECRET": "${UNSET_DISABLED_SECRET}"
-                },
                 "enabled": false
             }
         ]
         """,
     )
+    monkeypatch.setattr(Settings, "CONFIG_FILE", cfg_path)
     monkeypatch.setattr(Settings, "EXTRA_HOSTS", "host.docker.internal:host-gateway")
-    monkeypatch.setattr(Settings, "CUSTOM_PG_PORT", "5438", raising=False)
-    monkeypatch.setattr(Settings, "CUSTOM_PG_USER", "worker_user", raising=False)
-    monkeypatch.delattr(Settings, "UNSET_DISABLED_SECRET", raising=False)
 
     DockerManager.reset_instance()
     try:
-        mgr = DockerManager(config_path=cfg_path)
+        mgr = DockerManager()
         pg = mgr.get_spec("app-postgres")
         assert pg is not None
         assert pg.host_port == 5438
@@ -106,34 +101,15 @@ def test_docker_manager_per_container_network_extra_hosts_and_settings_interpola
         delete(cfg_path)
 
 
-def test_docker_manager_crashes_when_required_setting_or_network_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_docker_manager_crashes_when_required_fields_missing(monkeypatch: pytest.MonkeyPatch) -> None:
     tag = uuid.uuid4().hex[:8]
     cfg_path = f"tmp/docker_cfg_{tag}.json"
-    write_text(
-        cfg_path,
-        """
-        [
-            {
-                "name": "app-missing",
-                "image": "alpine:latest",
-                "bind_ip": "127.0.0.1",
-                "network_mode": "app-net",
-                "environment": {"TOKEN": "${REQUIRED_MISSING_VAR}"},
-                "enabled": true
-            }
-        ]
-        """,
-    )
-    monkeypatch.delattr(Settings, "REQUIRED_MISSING_VAR", raising=False)
+    write_text(cfg_path, '[{"name": "app-no-net", "image": "alpine:latest", "enabled": true}]')
+    monkeypatch.setattr(Settings, "CONFIG_FILE", cfg_path)
     DockerManager.reset_instance()
     try:
-        with pytest.raises(ValueError, match="REQUIRED_MISSING_VAR"):
-            DockerManager(config_path=cfg_path)
-
-        write_text(cfg_path, '[{"name": "app-no-net", "image": "alpine:latest", "enabled": true}]')
-        DockerManager.reset_instance()
         with pytest.raises(ValidationError):
-            DockerManager(config_path=cfg_path)
+            DockerManager()
     finally:
         DockerManager.reset_instance()
         delete(cfg_path)
@@ -151,10 +127,11 @@ def test_stop_container_and_shutdown_honor_docker_settings(monkeypatch: pytest.M
         ]
         """,
     )
+    monkeypatch.setattr(Settings, "CONFIG_FILE", cfg_path)
     monkeypatch.setattr(Settings, "STOP_TIMEOUT_SEC", 25)
     DockerManager.reset_instance()
     try:
-        mgr = DockerManager(config_path=cfg_path)
+        mgr = DockerManager()
         with patch.object(mgr._engine, "stop", return_value=True) as mock_stop:
             assert mgr.stop_container("c-default") is True
             mock_stop.assert_called_with("c-default", timeout=25)

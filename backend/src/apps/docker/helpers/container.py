@@ -170,6 +170,8 @@ class ContainerEngine:
             return cls.get_state(spec.name).is_running
 
         if _wait_for_port(h_port, probe_host(spec.bind_ip), max_retries):
+            # Allow Kiri's host port-forwarder / in-container daemon to finish binding after initial TCP accept.
+            _sleep_interval(0.5)
             logger.info(f"Container '{spec.name}' is verified healthy on port {h_port}.")
             return True
 
