@@ -23,13 +23,12 @@ def test_docker_settings_and_example_template_parity() -> None:
         "STOP_ON_SHUTDOWN",
         "STOP_TIMEOUT_SEC",
         "PROBE_TIMEOUT_SEC",
-        "POSTGRES_USER",
-        "POSTGRES_PASSWORD",
-        "POSTGRES_DB",
     }
     assert expected_keys.issubset(parsed.keys())
-    assert "NETWORK" not in parsed and "NETWORK" not in DockerSettings.model_fields
-    assert "BIND_IP" not in parsed and "BIND_IP" not in DockerSettings.model_fields
+    for forbidden in ("NETWORK", "BIND_IP", "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB"):
+        assert forbidden not in parsed
+    assert "NETWORK" not in DockerSettings.model_fields
+    assert "BIND_IP" not in DockerSettings.model_fields
     for key in expected_keys:
         assert hasattr(Settings, key)
     lines = read_text("env/.docker.example").splitlines()
@@ -37,6 +36,7 @@ def test_docker_settings_and_example_template_parity() -> None:
         if "=" in line and not line.strip().startswith("#"):
             assert "#" not in line
             assert idx > 0 and lines[idx - 1].strip().startswith("#")
+    assert read_text("data/apps/docker/containers.json.example").strip().startswith("[")
 
 
 def test_docker_manager_per_container_network_extra_hosts_and_settings_interpolation(

@@ -33,7 +33,7 @@ backend/data/*
 backend/data/apps/*
 !backend/data/apps/docker/
 backend/data/apps/docker/*
-!backend/data/apps/docker/containers.json
+!backend/data/apps/docker/containers.json.example
 !backend/data/apps/sse/
 backend/data/apps/sse/*
 !backend/data/apps/sse/channels.json

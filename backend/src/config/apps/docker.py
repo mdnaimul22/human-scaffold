@@ -4,14 +4,12 @@ from pydantic_settings import BaseSettings
 
 
 class DockerSettings(BaseSettings):
-    CONFIG_FILE: str = Field(
-        default="data/apps/docker/containers.json",
+    CONFIG_FILE: str = Field(default="data/apps/docker/containers.json",
         validation_alias="CONFIG_FILE",
     )
     AUTO_INSTALL: bool = Field(default=False, validation_alias="AUTO_INSTALL")
 
-    EXTRA_HOSTS: str = Field(
-        default="host.docker.internal:host-gateway",
+    EXTRA_HOSTS: str = Field(default="host.docker.internal:host-gateway",
         validation_alias="EXTRA_HOSTS",
     )
 

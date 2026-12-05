@@ -1,11 +1,9 @@
-# Docker / Kiri Container Substrate Configuration
-# Every setting below is loaded into Settings via src/config/apps/docker.py.
-# Write comments on their own '#' line above each variable (do not put trailing '#' after values).
+# Docker Configuration
 
-# Path (relative to backend/) to the declarative container specification manifest
+# Path container specification manifest
 CONFIG_FILE=data/apps/docker/containers.json
 
-# Automatically install Kiri (https://runkiri.com/install.sh) when no container CLI/daemon is present (true | false)
+# (true | false) install Docker/Kiri when no container CLI/daemon is present
 AUTO_INSTALL=false
 
 # Comma-separated --add-host mappings injected into non-host/non-none containers (e.g. host.docker.internal:host-gateway; leave empty to disable)
@@ -19,12 +17,3 @@ STOP_TIMEOUT_SEC=10
 
 # TCP socket probe timeout in seconds used when checking container port readiness (0.1..10.0)
 PROBE_TIMEOUT_SEC=0.5
-
-# Postgres container superuser name referenced by ${POSTGRES_USER} in containers.json
-POSTGRES_USER=app
-
-# Postgres container password referenced by ${POSTGRES_PASSWORD} in containers.json
-POSTGRES_PASSWORD=app
-
-# Default Postgres database name referenced by ${POSTGRES_DB} in containers.json
-POSTGRES_DB=app

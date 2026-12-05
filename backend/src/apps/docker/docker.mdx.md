@@ -73,7 +73,7 @@ flowchart TD
 ### 1. Configuration (`env/.docker`) & Manifest (`data/apps/docker/containers.json`)
 `DockerSettings` (`src/config/apps/docker.py`) loads `env/.docker` into `Settings` (`CONFIG_FILE`, `AUTO_INSTALL`, `EXTRA_HOSTS`, `STOP_ON_SHUTDOWN`, `STOP_TIMEOUT_SEC`, `PROBE_TIMEOUT_SEC`).
 
-Add or edit per-container entries in `data/apps/docker/containers.json`. Set `"enabled": true` for containers managed automatically at startup (`DockerManager().ensure_all()`):
+Copy `data/apps/docker/containers.json.example` to `data/apps/docker/containers.json` (git-ignored) and edit per-container entries. Set `"enabled": true` for containers managed automatically at startup (`DockerManager().ensure_all()`):
 
 ```json
 {
@@ -85,13 +85,13 @@ Add or edit per-container entries in `data/apps/docker/containers.json`. Set `"e
     "network_mode": "app-net",
     "restart_policy": "unless-stopped",
     "stop_grace_period": 15,
-    "environment": { "POSTGRES_USER": "${POSTGRES_USER}", "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD}", "POSTGRES_DB": "${POSTGRES_DB}" },
+    "environment": { "POSTGRES_USER": "app", "POSTGRES_PASSWORD": "app", "POSTGRES_DB": "app" },
     "volumes": { "app-postgres-data": "/var/lib/postgresql/data" },
     "enabled": true,
     "background_pull": false
 }
 ```
-> Note: `ContainerSpec` requires explicit `bind_ip` (e.g. `127.0.0.1`, `0.0.0.0`, or host LAN IP) and `network_mode` (`bridge`, `host`, `none`, or a custom bridge like `app-net`) per container in `containers.json` (zero hardcoded Python fallbacks). For non-`host` / non-`none` containers without explicit `extra_hosts`, `DockerManager` injects `Settings.EXTRA_HOSTS`. `${VAR}` placeholders resolve strictly from `Settings` (missing variables raise `ValueError`).
+> Note: `ContainerSpec` requires explicit `bind_ip` (e.g. `127.0.0.1`, `0.0.0.0`, or host LAN IP) and `network_mode` (`bridge`, `host`, `none`, or a custom bridge like `app-net`) per container in `containers.json` (zero hardcoded Python fallbacks). For non-`host` / non-`none` containers without explicit `extra_hosts`, `DockerManager` injects `Settings.EXTRA_HOSTS`. Optional `${VAR}` placeholders resolve strictly from `Settings` (missing variables raise `ValueError`).
 
 ### 2. Programmatic Lifecycle Control
 ```python
