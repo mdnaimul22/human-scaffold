@@ -93,7 +93,7 @@ class LogSanitizer:
             result = pattern.sub(replacement, result)
         return result
 
-    def safe_str(self, val: Any) -> str:
+    def string(self, val: Any) -> str:
         try:
             return str(val)
         except Exception:
@@ -107,7 +107,7 @@ class LogSanitizer:
             case str():
                 return self.text(raw_key)
             case _:
-                return self.text(self.safe_str(raw_key))
+                return self.text(self.string(raw_key))
 
     def value(self, val: Any) -> Any:
         match val:
@@ -122,7 +122,7 @@ class LogSanitizer:
             case _:
                 return val
 
-    def json_default(self, val: Any) -> Any:
+    def ajson(self, val: Any) -> Any:
         match val:
             case Path():
                 return self.text(str(val))
@@ -133,7 +133,7 @@ class LogSanitizer:
                     try:
                         return val.isoformat()
                     except Exception:
-                        return self.text(self.safe_str(val))
+                        return self.text(self.string(val))
                 if hasattr(val, "value"):
                     raw_val = val.value
                     match raw_val:
@@ -141,15 +141,15 @@ class LogSanitizer:
                             return self.text(raw_val)
                         case _:
                             return raw_val
-                return self.text(self.safe_str(val))
+                return self.text(self.string(val))
 
     def store(self, target: dict[str, Any], raw_key: Any, val: Any) -> None:
         safe_k = self.key(raw_key)
         try:
-            json.dumps(val, default=self.json_default)
+            json.dumps(val, default=self.ajson)
             target[safe_k] = self.value(val)
         except (TypeError, OverflowError, ValueError):
-            target[safe_k] = self.text(self.safe_str(val))
+            target[safe_k] = self.text(self.string(val))
 
     def __call__(self, raw: Any) -> Any:
         match raw:
@@ -291,32 +291,32 @@ class JsonFormatter(logging.Formatter):
         }
 
         try:
-            return json.dumps(payload, ensure_ascii=False, default=sanitize_log.json_default)
+            return json.dumps(payload, ensure_ascii=False, default=sanitize_log.ajson)
         except (TypeError, OverflowError, ValueError) as dump_err:
             fallback_payload = {
                 "timestamp": payload["timestamp"],
                 "epoch": record.created,
                 "level": record.levelname,
                 "logger": record.name,
-                "message": sanitize_log.text(sanitize_log.safe_str(safe_msg)),
-                "request_id": sanitize_log.safe_str(req_id) if req_id else None,
-                "job_id": sanitize_log.safe_str(job_id) if job_id else None,
-                "user_id": sanitize_log.safe_str(getattr(record, "user_id", None)) if getattr(record, "user_id", None) else None,
-                "client_ip": sanitize_log.safe_str(getattr(record, "client_ip", None)) if getattr(record, "client_ip", None) else None,
-                "service": sanitize_log.safe_str(getattr(record, "service", None)) if getattr(record, "service", None) else None,
-                "endpoint": sanitize_log.safe_str(getattr(record, "endpoint", None)) if getattr(record, "endpoint", None) else None,
+                "message": sanitize_log.text(sanitize_log.string(safe_msg)),
+                "request_id": sanitize_log.string(req_id) if req_id else None,
+                "job_id": sanitize_log.string(job_id) if job_id else None,
+                "user_id": sanitize_log.string(getattr(record, "user_id", None)) if getattr(record, "user_id", None) else None,
+                "client_ip": sanitize_log.string(getattr(record, "client_ip", None)) if getattr(record, "client_ip", None) else None,
+                "service": sanitize_log.string(getattr(record, "service", None)) if getattr(record, "service", None) else None,
+                "endpoint": sanitize_log.string(getattr(record, "endpoint", None)) if getattr(record, "endpoint", None) else None,
                 "duration_ms": duration_ms,
-                "error": {"type": "SerializationError", "message": sanitize_log.text(sanitize_log.safe_str(dump_err))},
-                "metadata": {"raw_metadata": sanitize_log.text(sanitize_log.safe_str(record.__dict__.get("metadata")))},
+                "error": {"type": "SerializationError", "message": sanitize_log.text(sanitize_log.string(dump_err))},
+                "metadata": {"raw_metadata": sanitize_log.text(sanitize_log.string(record.__dict__.get("metadata")))},
             }
-            return json.dumps(fallback_payload, ensure_ascii=False, default=sanitize_log.safe_str)
+            return json.dumps(fallback_payload, ensure_ascii=False, default=sanitize_log.string)
 
     def _extract_error(self, record: logging.LogRecord) -> dict[str, Any] | None:
         if record.exc_info:
             exc_type, exc_val, exc_tb = record.exc_info
             return {
                 "type": getattr(exc_type, "__name__", "Exception") if exc_type else "Exception",
-                "message": sanitize_log.text(sanitize_log.safe_str(exc_val)),
+                "message": sanitize_log.text(sanitize_log.string(exc_val)),
                 "stack": sanitize_log.text("".join(traceback.format_exception(exc_type, exc_val, exc_tb))) if exc_tb else None,
             }
         if record.levelno >= logging.ERROR:
