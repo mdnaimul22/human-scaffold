@@ -23,6 +23,20 @@ _NOISY_LOGGERS: tuple[str, ...] = (
     "urllib3", "asyncio", "multipart",
 )
 
+_LOG_RECORD_RESERVED_ATTRS: frozenset[str] = frozenset({
+    "name", "msg", "args", "levelname", "levelno",
+    "pathname", "filename", "module", "exc_info",
+    "exc_text", "stack_info", "lineno", "funcName",
+    "created", "msecs", "relativeCreated", "thread",
+    "threadName", "processName", "process", "message",
+    "asctime",
+})
+_TELEMETRY_TOP_FIELDS: frozenset[str] = frozenset({
+    "request_id", "job_id", "user_id", "client_ip",
+    "service", "endpoint", "duration_ms",
+})
+_STANDARD_RECORD_ATTRS: frozenset[str] = _LOG_RECORD_RESERVED_ATTRS | _TELEMETRY_TOP_FIELDS
+
 _lock = threading.Lock()
 _registry: dict[str, logging.Logger] = {}
 _file_handlers: dict[str, RotatingFileHandler] = {}
@@ -143,7 +157,8 @@ def get_telemetry() -> dict[str, Any]:
 
 def set_telemetry(**kwargs: Any) -> Any:
     if "request_id" in kwargs:
-        request_id_ctx.set(kwargs["request_id"])
+        raw_req = kwargs["request_id"]
+        request_id_ctx.set("-" if raw_req is None else str(raw_req))
     current = dict(telemetry_ctx.get())
     for k, v in kwargs.items():
         if v is None:
@@ -163,6 +178,9 @@ def reset_telemetry(token: Any) -> None:
 
 class CorrelationIdFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
+        for key, val in telemetry_ctx.get().items():
+            if key not in _LOG_RECORD_RESERVED_ATTRS and not hasattr(record, key):
+                setattr(record, key, val)
         if not hasattr(record, "request_id"):
             record.request_id = request_id_ctx.get()
         return True
@@ -204,22 +222,13 @@ class JsonLinesFormatter(logging.Formatter):
             target[safe_k] = sanitize_log_text(_safe_str(val))
 
     def _extract_metadata(self, record: logging.LogRecord) -> dict[str, Any]:
-        STANDARD_RECORD_ATTRS: set[str] = {
-            "name", "msg", "args", "levelname", "levelno",
-            "pathname", "filename", "module", "exc_info",
-            "exc_text", "stack_info", "lineno", "funcName",
-            "created", "msecs", "relativeCreated", "thread",
-            "threadName", "processName", "process", "message",
-            "request_id", "job_id", "user_id", "client_ip",
-            "service", "endpoint", "duration_ms",
-        }
         metadata: dict[str, Any] = {}
         if hasattr(record, "metadata") and isinstance(record.metadata, dict):
             for k, v in record.metadata.items():
                 self._store_sanitized(metadata, k, v)
 
         for key, val in record.__dict__.items():
-            if key not in STANDARD_RECORD_ATTRS and not key.startswith("_"):
+            if key not in _STANDARD_RECORD_ATTRS and not key.startswith("_"):
                 self._store_sanitized(metadata, key, val)
         return metadata
 
@@ -309,14 +318,14 @@ class JsonLinesFormatter(logging.Formatter):
 
 def _build_formatter() -> logging.Formatter:
     return ColorFormatter(
-        fmt="%(asctime)s %(levelname)s %(name)s %(message)s",
+        fmt="%(asctime)s %(levelname)s [%(request_id)s] %(name)s %(message)s",
         datefmt="%d-%m-%y %H:%M:%S",
     )
 
 
 def _build_plain_formatter() -> logging.Formatter:
     return SanitizingFormatter(
-        fmt="%(asctime)s %(levelname)-5s %(name)s %(message)s",
+        fmt="%(asctime)s %(levelname)-5s [%(request_id)s] %(name)s %(message)s",
         datefmt="%d-%m-%y %H:%M:%S",
     )
 
@@ -439,12 +448,11 @@ def setup_logger(
     *,
     log_path: Path | str | None = None,
     name: str | None = None,
-    enable_telemetry: bool = True,
+    telemetry: bool = True,
     max_bytes: int = 10 * 1024 * 1024,
     backup_count: int = 5,
-    **kwargs: Any,
 ) -> logging.Logger:
-    explicit_name = name or kwargs.get("name")
+    explicit_name = name
 
     if boss_name is None:
         if log_path is not None:
@@ -491,7 +499,9 @@ def setup_logger(
 
         is_named_spec = his_name is not None or (
             isinstance(boss_name, str)
-            and ("main.txt" in boss_name or ("." in boss_name and "/" not in boss_name and "\\" not in boss_name))
+            and "/" not in boss_name
+            and "\\" not in boss_name
+            and (boss_name.strip() == "main.txt" or boss_name.strip().count(".") >= 2)
         )
 
         if is_named_spec:
@@ -532,7 +542,7 @@ def setup_logger(
         console_handler.setFormatter(_build_formatter())
         logger.addHandler(console_handler)
 
-        if enable_telemetry:
+        if telemetry:
             telemetry_dir = target_path.parent if target_path.is_absolute() else log_dir
             telemetry_path = telemetry_dir / "telemetry.jsonl"
             if target_path.resolve() != telemetry_path.resolve():

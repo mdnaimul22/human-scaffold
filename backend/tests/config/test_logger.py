@@ -136,3 +136,86 @@ def test_measure_latency() -> None:
 
     assert "duration_ms" in metrics
     assert metrics["duration_ms"] >= 0.0
+
+
+def test_setup_logger_telemetry_flag_and_context_propagation(monkeypatch) -> None:
+    import src.config.logger as cfg_logger
+    from src.config import Settings
+
+    uid = uuid.uuid4().hex[:6]
+    rel_dir = f"tmp/test_tmp/logger_ctx_{os.getpid()}_{uid}"
+    monkeypatch.setattr(Settings, "RAW_LOG_DIR", rel_dir)
+
+    plain_only_name = f"tests.no_tel_{uid}"
+    with_tel_name = f"tests.with_tel_{uid}"
+    worker_name = f"worker_{uid}"
+    created_loggers: list[tuple[str, logging.Logger]] = []
+    try:
+        l_no_tel = setup_logger(f"no_tel_{uid}.log", name=plain_only_name, telemetry=False)
+        created_loggers.append((plain_only_name, l_no_tel))
+        l_no_tel.info("no telemetry file expected")
+        for h in l_no_tel.handlers:
+            h.flush()
+        assert exists(f"{rel_dir}/no_tel_{uid}.log")
+        assert not exists(f"{rel_dir}/telemetry.jsonl")
+
+        l_tel = setup_logger(f"with_tel_{uid}.log", name=with_tel_name, telemetry=True)
+        created_loggers.append((with_tel_name, l_tel))
+        with job_context(f"job_{uid}"):
+            tok = set_telemetry(
+                request_id=f"req_{uid}",
+                user_id="usr_42",
+                client_ip="127.0.0.1",
+                service="jobs",
+                endpoint="/jobs/run",
+                tenant="acme",
+            )
+            try:
+                l_tel.info("context injected event")
+            finally:
+                reset_telemetry(tok)
+
+        for h in l_tel.handlers:
+            h.flush()
+
+        plain_text = read_text(f"{rel_dir}/with_tel_{uid}.log")
+        assert f"[req_{uid}]" in plain_text
+
+        tel_lines = [line for line in read_text(f"{rel_dir}/telemetry.jsonl").splitlines() if line.strip()]
+        assert tel_lines
+        payload = json.loads(tel_lines[-1])
+        assert payload["request_id"] == f"req_{uid}"
+        assert payload["job_id"] == f"job_{uid}"
+        assert payload["user_id"] == "usr_42"
+        assert payload["client_ip"] == "127.0.0.1"
+        assert payload["service"] == "jobs"
+        assert payload["endpoint"] == "/jobs/run"
+        assert payload["metadata"]["tenant"] == "acme"
+
+        worker_logger = setup_logger(boss_name=f"{worker_name}.txt")
+        created_loggers.append((worker_name, worker_logger))
+        worker_logger.info("isolated worker line")
+        for h in worker_logger.handlers:
+            h.flush()
+        assert exists(f"{rel_dir}/{worker_name}.txt")
+        assert not exists(f"{rel_dir}/main.txt")
+    finally:
+        target_files = {
+            get_abs_path(f"{rel_dir}/no_tel_{uid}.log"),
+            get_abs_path(f"{rel_dir}/with_tel_{uid}.log"),
+            get_abs_path(f"{rel_dir}/telemetry.jsonl"),
+            get_abs_path(f"{rel_dir}/{worker_name}.txt"),
+        }
+        with cfg_logger._lock:
+            for key_name, lg in created_loggers:
+                cfg_logger._registry.pop(key_name, None)
+                for h in lg.handlers[:]:
+                    h.flush()
+                    lg.removeHandler(h)
+            for key in list(cfg_logger._file_handlers.keys()):
+                if key in target_files:
+                    h = cfg_logger._file_handlers.pop(key)
+                    h.flush()
+                    h.close()
+        cfg_logger.request_id_ctx.set("-")
+        delete(rel_dir)
