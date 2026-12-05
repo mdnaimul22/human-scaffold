@@ -44,6 +44,7 @@ def test_launch_fresh_host_mode() -> None:
         name="test-pot",
         image="pot:latest",
         port=4416,
+        bind_ip="127.0.0.1",
         network_mode="host",
         environment={"A": "1"},
         volumes={"/tmp": "/tmp"},
@@ -65,7 +66,7 @@ def test_launch_fresh_host_mode() -> None:
         assert "/tmp:/tmp" in run_args
 
 def test_launch_fresh_bridge_mode() -> None:
-    spec = ContainerSpec(name="test-redis", image="redis:alpine", port=6379)
+    spec = ContainerSpec(name="test-redis", image="redis:alpine", port=6379, bind_ip="127.0.0.1", network_mode="bridge")
     mock_rm = MagicMock(returncode=0)
     mock_run = MagicMock(returncode=0)
     with patch("subprocess.run", side_effect=[mock_rm, mock_run]) as mock_sub, patch(
@@ -79,13 +80,13 @@ def test_launch_fresh_bridge_mode() -> None:
         assert "127.0.0.1:6379:6379" in run_args
 
 def test_ensure_running_already_open() -> None:
-    spec = ContainerSpec(name="test-redis", image="redis:alpine", port=6379)
+    spec = ContainerSpec(name="test-redis", image="redis:alpine", port=6379, bind_ip="127.0.0.1", network_mode="bridge")
     image_mgr = ImagePuller()
     with patch("src.apps.docker.helpers.container.is_port_open", return_value=True):
         assert ContainerEngine.ensure_running(spec, image_mgr) is True
 
 def test_ensure_running_triggers_bg_pull_when_configured() -> None:
-    spec = ContainerSpec(name="test-bg-spec", image="test:latest", background_pull=True)
+    spec = ContainerSpec(name="test-bg-spec", image="test:latest", bind_ip="127.0.0.1", network_mode="bridge", background_pull=True)
     image_mgr = ImagePuller()
     with patch("src.apps.docker.helpers.container.is_port_open", return_value=False), patch.object(
         ContainerEngine, "get_state", return_value=MagicMock(is_running=False, status=ContainerStatus.MISSING)
@@ -96,7 +97,7 @@ def test_ensure_running_triggers_bg_pull_when_configured() -> None:
         mock_bg_pull.assert_called_once()
 
 def test_ensure_running_uses_host_port_when_mapped() -> None:
-    spec = ContainerSpec(name="test-pg", image="postgres:16-alpine", port=5432, host_port=5434)
+    spec = ContainerSpec(name="test-pg", image="postgres:16-alpine", port=5432, host_port=5434, bind_ip="127.0.0.1", network_mode="bridge")
     image_mgr = ImagePuller()
     checked_ports: list[int] = []
 

@@ -15,8 +15,8 @@ class ContainerSpec(BaseModel):
     image: str = Field(..., min_length=1)
     port: Optional[int] = None
     host_port: Optional[int] = None
-    bind_ip: str = "127.0.0.1"
-    network_mode: str = "bridge"
+    bind_ip: str = Field(..., min_length=1)
+    network_mode: str = Field(..., min_length=1)
     restart_policy: str = "always"
     command: Optional[str] = None
     environment: dict[str, str] = Field(default_factory=dict)

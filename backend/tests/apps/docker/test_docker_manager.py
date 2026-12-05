@@ -40,13 +40,13 @@ def test_ensure_running_unknown_spec() -> None:
 
 def test_ensure_running_installer_not_ready() -> None:
     mgr = DockerManager()
-    mgr._specs["dummy"] = ContainerSpec(name="dummy", image="dummy:latest")
+    mgr._specs["dummy"] = ContainerSpec(name="dummy", image="dummy:latest", bind_ip="127.0.0.1", network_mode="bridge")
     with patch.object(mgr._installer, "ensure_ready", return_value=False):
         assert mgr.ensure_running("dummy") is False
 
 def test_ensure_running_success() -> None:
     mgr = DockerManager()
-    mgr._specs["dummy"] = ContainerSpec(name="dummy", image="dummy:latest", port=9999)
+    mgr._specs["dummy"] = ContainerSpec(name="dummy", image="dummy:latest", port=9999, bind_ip="127.0.0.1", network_mode="bridge")
     with patch.object(mgr._installer, "ensure_ready", return_value=True), patch.object(
         mgr._engine, "ensure_running", return_value=True
     ):
@@ -56,8 +56,8 @@ def test_ensure_running_success() -> None:
 def test_ensure_all() -> None:
     mgr = DockerManager()
     mgr._specs = {
-        "c1": ContainerSpec(name="c1", image="img1"),
-        "c2": ContainerSpec(name="c2", image="img2"),
+        "c1": ContainerSpec(name="c1", image="img1", bind_ip="127.0.0.1", network_mode="bridge"),
+        "c2": ContainerSpec(name="c2", image="img2", bind_ip="127.0.0.1", network_mode="bridge"),
     }
     with patch.object(mgr, "ensure_running", side_effect=[True, False]):
         results = mgr.ensure_all()

@@ -71,7 +71,7 @@ flowchart TD
 ## Usage Instructions
 
 ### 1. Configuration (`env/.docker`) & Manifest (`data/apps/docker/containers.json`)
-`DockerSettings` (`src/config/apps/docker.py`) loads `env/.docker` into `Settings` (`CONFIG_FILE`, `AUTO_INSTALL`, `DEFAULT_NETWORK`, `DEFAULT_BIND_IP`, `EXTRA_HOSTS`, `STOP_ON_SHUTDOWN`, `STOP_TIMEOUT_SEC`, `PROBE_TIMEOUT_SEC`).
+`DockerSettings` (`src/config/apps/docker.py`) loads `env/.docker` into `Settings` (`CONFIG_FILE`, `AUTO_INSTALL`, `NETWORK`, `BIND_IP`, `EXTRA_HOSTS`, `STOP_ON_SHUTDOWN`, `STOP_TIMEOUT_SEC`, `PROBE_TIMEOUT_SEC`).
 
 Add or edit entries in `data/apps/docker/containers.json`. Set `"enabled": true` for containers managed automatically at startup (`DockerManager().ensure_all()`):
 
@@ -81,6 +81,8 @@ Add or edit entries in `data/apps/docker/containers.json`. Set `"enabled": true`
     "image": "postgres:16-alpine",
     "port": 5432,
     "host_port": 5432,
+    "bind_ip": "${BIND_IP}",
+    "network_mode": "${NETWORK}",
     "restart_policy": "unless-stopped",
     "stop_grace_period": 15,
     "environment": { "POSTGRES_USER": "${POSTGRES_USER}", "POSTGRES_PASSWORD": "${POSTGRES_PASSWORD}", "POSTGRES_DB": "${POSTGRES_DB}" },
@@ -89,7 +91,7 @@ Add or edit entries in `data/apps/docker/containers.json`. Set `"enabled": true`
     "background_pull": false
 }
 ```
-> Note: When `network_mode`, `bind_ip`, or `extra_hosts` are omitted from a spec, `DockerManager` inherits `Settings.DEFAULT_NETWORK` (auto-creating custom bridge networks such as `app-net` for container-to-container DNS), `Settings.DEFAULT_BIND_IP` (probing `127.0.0.1` automatically when set to `0.0.0.0`), and `Settings.EXTRA_HOSTS`. `${VAR}` placeholders resolve strictly from `Settings` with zero fallbacks (missing variables on an enabled spec raise `ValueError`).
+> Note: `ContainerSpec` requires explicit `network_mode` (`bridge`, `host`, `none`, or a custom bridge like `app-net`) and `bind_ip` (e.g. `127.0.0.1`, `0.0.0.0`). In `containers.json`, `"${NETWORK}"`, `"${BIND_IP}"`, and `"${POSTGRES_*}"` placeholders resolve strictly from `Settings` (when omitted in a minimal spec, `DockerManager` injects `Settings.NETWORK` and `Settings.BIND_IP`, plus `Settings.EXTRA_HOSTS` for non-`host`/non-`none` modes). Missing variables on an enabled spec raise `ValueError`.
 
 ### 2. Programmatic Lifecycle Control
 ```python

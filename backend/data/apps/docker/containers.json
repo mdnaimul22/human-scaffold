@@ -4,6 +4,8 @@
         "image": "postgres:16-alpine",
         "port": 5432,
         "host_port": 5432,
+        "bind_ip": "${BIND_IP}",
+        "network_mode": "${NETWORK}",
         "restart_policy": "unless-stopped",
         "stop_grace_period": 15,
         "environment": {
@@ -22,6 +24,8 @@
         "image": "redis:7-alpine",
         "port": 6379,
         "host_port": 6379,
+        "bind_ip": "${BIND_IP}",
+        "network_mode": "${NETWORK}",
         "restart_policy": "unless-stopped",
         "stop_grace_period": 10,
         "command": "redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru",
@@ -36,6 +40,8 @@
         "image": "postgres:16-alpine",
         "port": 5432,
         "host_port": 5433,
+        "bind_ip": "${BIND_IP}",
+        "network_mode": "${NETWORK}",
         "restart_policy": "unless-stopped",
         "command": "postgres -c max_connections=150 -c shared_buffers=128MB -c synchronous_commit=off",
         "environment": {
@@ -54,6 +60,8 @@
         "image": "edoburu/pgbouncer:v1.23.1-p0",
         "port": 6432,
         "host_port": 6432,
+        "bind_ip": "${BIND_IP}",
+        "network_mode": "${NETWORK}",
         "restart_policy": "unless-stopped",
         "volumes": {
             "data/apps/docker/pgbouncer/pgbouncer.ini": "/etc/pgbouncer/pgbouncer.ini:ro",
@@ -67,6 +75,8 @@
         "image": "postgres:16-alpine",
         "port": 5432,
         "host_port": 5440,
+        "bind_ip": "${BIND_IP}",
+        "network_mode": "${NETWORK}",
         "restart_policy": "unless-stopped",
         "environment": {
             "POSTGRES_USER": "${POSTGRES_USER}",
@@ -84,6 +94,8 @@
         "image": "postgres:16-alpine",
         "port": 5432,
         "host_port": 5441,
+        "bind_ip": "${BIND_IP}",
+        "network_mode": "${NETWORK}",
         "restart_policy": "unless-stopped",
         "environment": {
             "POSTGRES_USER": "${POSTGRES_USER}",
@@ -101,6 +113,8 @@
         "image": "postgres:16-alpine",
         "port": 5432,
         "host_port": 5442,
+        "bind_ip": "${BIND_IP}",
+        "network_mode": "${NETWORK}",
         "restart_policy": "unless-stopped",
         "environment": {
             "POSTGRES_USER": "${POSTGRES_USER}",
@@ -118,6 +132,8 @@
         "image": "postgres:16-alpine",
         "port": 5432,
         "host_port": 5443,
+        "bind_ip": "${BIND_IP}",
+        "network_mode": "${NETWORK}",
         "restart_policy": "unless-stopped",
         "environment": {
             "POSTGRES_USER": "${POSTGRES_USER}",

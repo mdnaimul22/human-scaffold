@@ -17,8 +17,8 @@ def test_docker_settings_and_example_template_parity() -> None:
     expected_keys = {
         "CONFIG_FILE",
         "AUTO_INSTALL",
-        "DEFAULT_NETWORK",
-        "DEFAULT_BIND_IP",
+        "NETWORK",
+        "BIND_IP",
         "EXTRA_HOSTS",
         "STOP_ON_SHUTDOWN",
         "STOP_TIMEOUT_SEC",
@@ -67,8 +67,8 @@ def test_docker_manager_applies_docker_settings_defaults_and_settings_interpolat
         ]
         """,
     )
-    monkeypatch.setattr(Settings, "DEFAULT_NETWORK", "custom-bridge")
-    monkeypatch.setattr(Settings, "DEFAULT_BIND_IP", "0.0.0.0")
+    monkeypatch.setattr(Settings, "NETWORK", "custom-bridge")
+    monkeypatch.setattr(Settings, "BIND_IP", "0.0.0.0")
     monkeypatch.setattr(Settings, "EXTRA_HOSTS", "host.docker.internal:host-gateway")
     monkeypatch.setattr(Settings, "CUSTOM_PG_PORT", "5438", raising=False)
     monkeypatch.setattr(Settings, "CUSTOM_PG_USER", "worker_user", raising=False)

@@ -10,8 +10,8 @@ class DockerSettings(BaseSettings):
     )
     AUTO_INSTALL: bool = Field(default=False, validation_alias="AUTO_INSTALL")
 
-    DEFAULT_NETWORK: str = Field(default="app-net", validation_alias="DEFAULT_NETWORK")
-    DEFAULT_BIND_IP: str = Field(default="127.0.0.1", validation_alias="DEFAULT_BIND_IP")
+    NETWORK: str = Field(default="app-net", validation_alias="NETWORK")
+    BIND_IP: str = Field(default="127.0.0.1", validation_alias="BIND_IP")
     EXTRA_HOSTS: str = Field(
         default="host.docker.internal:host-gateway",
         validation_alias="EXTRA_HOSTS",

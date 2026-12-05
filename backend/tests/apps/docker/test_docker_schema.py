@@ -10,7 +10,7 @@ from src.apps.docker.helpers.schema import (
 )
 
 def test_container_spec_defaults() -> None:
-    spec = ContainerSpec(name="test-redis", image="redis:alpine")
+    spec = ContainerSpec(name="test-redis", image="redis:alpine", bind_ip="127.0.0.1", network_mode="bridge")
     assert spec.name == "test-redis"
     assert spec.image == "redis:alpine"
     assert spec.port is None
@@ -28,6 +28,7 @@ def test_container_spec_custom_fields() -> None:
         name="movie-pot",
         image="provider:latest",
         port=4416,
+        bind_ip="0.0.0.0",
         network_mode="host",
         environment={"KEY": "VAL"},
         volumes={"/data": "/data"},
@@ -35,6 +36,7 @@ def test_container_spec_custom_fields() -> None:
         background_pull=True,
     )
     assert spec.port == 4416
+    assert spec.bind_ip == "0.0.0.0"
     assert spec.network_mode == "host"
     assert spec.environment["KEY"] == "VAL"
     assert spec.volumes["/data"] == "/data"
@@ -43,15 +45,18 @@ def test_container_spec_custom_fields() -> None:
 
 def test_container_spec_validation_failure() -> None:
     with pytest.raises(ValidationError):
-        ContainerSpec(name="", image="valid:image")
+        ContainerSpec(name="", image="valid:image", bind_ip="127.0.0.1", network_mode="bridge")
 
     with pytest.raises(ValidationError):
-        ContainerSpec(name="valid", image="")
+        ContainerSpec(name="valid", image="", bind_ip="127.0.0.1", network_mode="bridge")
+
+    with pytest.raises(ValidationError):
+        ContainerSpec(name="valid", image="valid:image")
 
 def test_container_specs_adapter_valid_list() -> None:
     payload = [
-        {"name": "c1", "image": "img1", "port": 8080},
-        {"name": "c2", "image": "img2", "network_mode": "host"},
+        {"name": "c1", "image": "img1", "port": 8080, "bind_ip": "127.0.0.1", "network_mode": "bridge"},
+        {"name": "c2", "image": "img2", "bind_ip": "127.0.0.1", "network_mode": "host"},
     ]
     specs = CONTAINER_SPECS_ADAPTER.validate_python(payload)
     assert len(specs) == 2
