@@ -9,7 +9,13 @@ from src.config import Settings, setup_logger
 from .image import ImagePuller
 from src.apps.docker.schema.model import Container, State, Status
 
-logger = setup_logger(Settings.LOG_DIR / "docker.log", name="apps.docker.container")
+logger = setup_logger(
+    boss_name="apps.docker.main.txt",
+    his_name="apps.docker.container.txt",
+    telemetry=False,
+    limit=3000,
+    threshold=3500,
+)
 
 
 class ContainerEngine:

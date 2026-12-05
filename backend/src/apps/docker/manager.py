@@ -13,7 +13,13 @@ from .helpers import (
     State,
 )
 
-logger = setup_logger(Settings.LOG_DIR / "docker.log", name="apps.docker.manager")
+logger = setup_logger(
+    boss_name="apps.docker.main.txt",
+    his_name="apps.docker.manager.txt",
+    telemetry=False,
+    limit=3000,
+    threshold=3500,
+)
 
 
 class DockerManager:

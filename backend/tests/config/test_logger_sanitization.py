@@ -5,15 +5,12 @@ import sys
 import uuid
 import src.config.logger as cfg_logger
 from src.config import (
-    JsonFormatter,
-    Sanitizing,
     delete,
     get_abs_path,
     read_text,
-    sanitize_log,
     setup_logger,
 )
-from src.config.logger import Colored
+from src.config.logger import Colored, JsonFormatter, Sanitizing, sanitize_log
 from src.config.paths import PROJECT_ROOT
 
 

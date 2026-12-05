@@ -160,7 +160,6 @@ class LogSanitizer:
             case _:
                 return self.value(raw)
 
-
 sanitize_log = LogSanitizer()
 
 

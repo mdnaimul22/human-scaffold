@@ -3,7 +3,13 @@ import shutil
 import subprocess
 from src.config import Settings, setup_logger
 
-logger = setup_logger(Settings.LOG_DIR / "docker.log", name="apps.docker.installer")
+logger = setup_logger(
+    boss_name="apps.docker.main.txt",
+    his_name="apps.docker.installer.txt",
+    telemetry=False,
+    limit=3000,
+    threshold=3500,
+)
 
 
 class Installer:
