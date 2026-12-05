@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from typing import Optional
 from src.config import Settings, ensure_dir, exists, read_json, setup_logger, sys_exists, write_json
 from src.helpers import get_now_iso
@@ -115,7 +116,7 @@ class NginxManager:
             logger.warning(f"Failed to save Nginx state: {e}")
 
     @classmethod
-    def setup_and_reload(cls) -> bool:
+    def _start_sync(cls) -> bool:
         logger.info("Initializing dynamic NginxManager setup flow...")
         current_hash = cls.get_config_hash()
         old_backend, old_frontend, old_hash = cls._read_previous_state()
@@ -132,7 +133,11 @@ class NginxManager:
 
         cls._persist_state(current_hash)
         Service.start_health_probe()
+        logger.info("NginxManager started")
         return True
+
+    async def start(self) -> bool:
+        return await asyncio.to_thread(self._start_sync)
 
     @classmethod
     def reload(cls) -> bool:

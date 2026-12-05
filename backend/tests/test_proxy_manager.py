@@ -29,11 +29,11 @@ async def test_proxy_manager_disabled_via_master_switch(monkeypatch: pytest.Monk
     monkeypatch.setattr(Settings, "PROXY_MANAGER", False)
     monkeypatch.setattr(Settings, "PROXY", True)
     mgr = get_proxy_manager()
-    assert await mgr.start_async() is False
+    assert await mgr.start() is False
     assert mgr.get_status().state == ProxyState.DISABLED
     assert mgr.get_proxy() is None
     assert mgr._watch_task is None
-    await mgr.stop_async()
+    await mgr.stop()
 
 
 @pytest.mark.asyncio
@@ -59,7 +59,7 @@ async def test_proxy_manager_standby_and_hot_reload_toggle(monkeypatch: pytest.M
     )
     mgr = get_proxy_manager()
     try:
-        assert await mgr.start_async() is True
+        assert await mgr.start() is True
         assert mgr.get_status().state == ProxyState.STANDBY
         assert mgr.get_proxy() is None
 
@@ -68,7 +68,7 @@ async def test_proxy_manager_standby_and_hot_reload_toggle(monkeypatch: pytest.M
             "PROXY_MANAGER=true\nPROXY=true\nPROXY_PROVIDER=static\n"
             "PROXY_STATIC_URLS=http://u:p@10.0.0.1:8080,http://u:p@10.0.0.2:8080\n",
         )
-        assert await mgr.poll_once_async() is True
+        assert await mgr.poll_once() is True
         status = mgr.get_status()
         assert status.state == ProxyState.ACTIVE
         assert status.provider == ProxyProviderType.STATIC
@@ -81,11 +81,11 @@ async def test_proxy_manager_standby_and_hot_reload_toggle(monkeypatch: pytest.M
         assert {p1, p2} == {"http://u:p@10.0.0.1:8080", "http://u:p@10.0.0.2:8080"}
 
         write_text(cfg_rel, "PROXY_MANAGER=true\nPROXY=false\nPROXY_PROVIDER=static\n")
-        assert await mgr.poll_once_async() is True
+        assert await mgr.poll_once() is True
         assert mgr.get_status().state == ProxyState.STANDBY
         assert mgr.get_proxy() is None
     finally:
-        await mgr.stop_async()
+        await mgr.stop()
         for rel in (cfg_rel, cache_rel, state_rel):
             if exists(rel):
                 delete(rel)
@@ -109,7 +109,7 @@ async def test_proxy_manager_failure_cooldown_and_recovery(monkeypatch: pytest.M
 
     mgr = get_proxy_manager()
     try:
-        assert await mgr.start_async() is True
+        assert await mgr.start() is True
         bad = "http://u:p@10.0.0.1:8080"
         good = "http://u:p@10.0.0.2:8080"
         mgr.report_failure(bad)
@@ -122,7 +122,7 @@ async def test_proxy_manager_failure_cooldown_and_recovery(monkeypatch: pytest.M
         assert mgr.get_status().cooldown_proxies == 0
         assert mgr.get_status().healthy_proxies == 2
     finally:
-        await mgr.stop_async()
+        await mgr.stop()
         for rel in (cache_rel, state_rel):
             if exists(rel):
                 delete(rel)

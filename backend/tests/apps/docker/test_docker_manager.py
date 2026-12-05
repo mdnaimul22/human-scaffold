@@ -87,17 +87,22 @@ def test_ensure_running_success() -> None:
         assert mgr.ensure_running("dummy") is True
         assert "dummy" in mgr._started_by_us
 
-def test_ensure_all() -> None:
+@pytest.mark.asyncio
+async def test_start_all_managed_containers() -> None:
     mgr = DockerManager()
     mgr._specs = {
         "c1": Container(name="c1", image="img1", bind_ip="127.0.0.1", network_mode="bridge", restart_policy="unless-stopped", enabled=True, background_pull=False),
         "c2": Container(name="c2", image="img2", bind_ip="127.0.0.1", network_mode="bridge", restart_policy="unless-stopped", enabled=True, background_pull=False),
     }
     with patch.object(mgr, "ensure_running", side_effect=[True, False]):
-        results = mgr.ensure_all()
+        results = await mgr.start()
         assert results == {"c1": True, "c2": False}
 
-def test_stop_container_and_stop_all() -> None:
+
+@pytest.mark.asyncio
+async def test_stop_container_and_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.config import Settings
+
     mgr = DockerManager()
     mgr._specs = {
         "c1": Container(name="c1", image="img1", bind_ip="127.0.0.1", network_mode="bridge", restart_policy="unless-stopped", enabled=True, background_pull=False),
@@ -105,10 +110,11 @@ def test_stop_container_and_stop_all() -> None:
     }
     mgr._started_by_us.add("c1")
     mgr._started_by_us.add("c2")
+    monkeypatch.setattr(Settings, "STOP_ON_SHUTDOWN", True)
     with patch.object(mgr._engine, "stop", return_value=True):
         assert mgr.stop_container("c1") is True
         assert "c1" not in mgr._started_by_us
-        mgr.stop_all()
+        await mgr.stop()
         assert len(mgr._started_by_us) == 0
     with pytest.raises(NotFoundError):
         mgr.stop_container("missing")

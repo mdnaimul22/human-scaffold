@@ -18,10 +18,8 @@ from .manager import (
     ensure_schema_migrations,
     get_db_manager,
     get_session,
-    init_db,
     sanitize_db_url,
     session_scope,
-    shutdown_db,
 )
 from .sharding import clone_standalone_metadata, compute_shard_index, parse_url_list
 from .system import (
@@ -57,10 +55,8 @@ __all__ = [
     "ensure_schema_migrations",
     "get_db_manager",
     "get_session",
-    "init_db",
     "sanitize_db_url",
     "session_scope",
-    "shutdown_db",
     # sharding.py
     "clone_standalone_metadata",
     "compute_shard_index",

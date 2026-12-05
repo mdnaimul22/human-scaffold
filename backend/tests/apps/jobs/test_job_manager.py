@@ -31,12 +31,12 @@ def test_job_manager_singleton_and_factory() -> None:
 
 
 @pytest.mark.asyncio
-async def test_job_manager_start_and_shutdown() -> None:
+async def test_job_manager_start_and_stop() -> None:
     manager = JobManager()
     await manager.start()
     assert manager.monitor._running
 
-    await manager.shutdown()
+    await manager.stop()
     assert not manager.monitor._running
 
 
@@ -123,7 +123,7 @@ async def test_job_manager_e2e_submission_dedup_quota_and_execution() -> None:
             assert prog.status == JobStatus.COMPLETE
             assert prog.artifact_url == "/api/v1/jobs/e2e_job_1/artifact"
     finally:
-        await manager.shutdown()
+        await manager.stop()
         await sse.stop()
         await redis.delete_pattern("*")
         await redis.stop()

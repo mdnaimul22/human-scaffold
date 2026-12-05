@@ -74,9 +74,9 @@ def test_04_stopped_container_resumed_without_duplicate() -> None:
     assert orig_id == new_id
 
 
-def test_05_ensure_all_executes_declared_specs() -> None:
+def test_05_start_executes_declared_specs() -> None:
     mgr = DockerManager()
-    results = mgr.ensure_all()
+    results = __import__("asyncio").run(mgr.start())
     assert isinstance(results, dict)
     assert "movie-redis" in results
     assert results["movie-redis"] is True

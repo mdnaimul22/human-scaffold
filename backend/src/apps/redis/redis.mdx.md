@@ -22,7 +22,7 @@
 
 - Always-on infrastructure: `RedisManager.start()` retries `PING` up to 3 times with 0.5s backoff and fails fast with `ExternalServiceError("Redis", ...)` on failure.
 - No silent fallback: runtime operations raise `ExternalServiceError("Redis", ...)` when Redis is unreachable; unit tests inject a mock/fake client explicitly.
-- Shutdown ordering: `SseManager.stop()` and `JobManager.shutdown()` MUST complete before `RedisManager.stop()`.
+- Shutdown ordering: `SseManager.stop()` and `JobManager.stop()` MUST complete before `RedisManager.stop()`.
 - Never import `src/apps/redis/helpers/*` outside `src/apps/redis/`; always import public interfaces from `src.apps.redis` or `src.apps`.
 
 ## Public API & Usage Instructions

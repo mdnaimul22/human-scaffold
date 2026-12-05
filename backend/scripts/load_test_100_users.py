@@ -224,14 +224,14 @@ def build_embedded_app(
         if with_jobs_pipeline:
             Settings.MAX_QUEUE_DEPTH = max(Settings.MAX_QUEUE_DEPTH, 200)
         db = DatabaseManager()
-        db.initialize(Settings.DATABASE_URL)
+        await db.start(Settings.DATABASE_URL)
         await db.create_tables()
         await db.migrate()
         redis = get_redis_manager()
         await redis.start()
         await redis.delete_pattern("*")
         await get_sse_manager().start()
-        await get_system_manager().start_async()
+        await get_system_manager().start()
         jm = get_job_manager()
         if with_jobs_pipeline:
             stats = pipeline_stats if pipeline_stats is not None else {}
@@ -311,12 +311,12 @@ def build_embedded_app(
                 await asyncio.wait_for(worker_task, timeout=5.0)
             except (asyncio.TimeoutError, asyncio.CancelledError):
                 worker_task.cancel()
-        await jm.shutdown()
+        await jm.stop()
         await get_sse_manager().stop()
-        await get_system_manager().stop_async()
+        await get_system_manager().stop()
         await redis.delete_pattern("*")
         await redis.stop()
-        await db.shutdown()
+        await db.stop()
         Settings.REDIS_KEY_PREFIX = ""
         Settings.MAX_QUEUE_DEPTH = orig_queue_depth
 
@@ -1272,7 +1272,7 @@ async def main() -> None:
             print(f"[TARGET] Sending requests to running backend: {base_url} (mode={args.mode})")
             if SEED_USERS_INTO_PG or args.cleanup or CLEANUP_PG_AFTER_RUN:
                 pg_db = DatabaseManager()
-                pg_db.initialize(Settings.DATABASE_URL)
+                await pg_db.start(Settings.DATABASE_URL)
 
         do_cleanup = (CLEANUP_PG_AFTER_RUN or args.cleanup) and pg_db is not None
 
@@ -1358,12 +1358,12 @@ async def main() -> None:
                 await asyncio.sleep(drain_wait)
             clean_db = DatabaseManager()
             if not clean_db.is_initialized:
-                clean_db.initialize(Settings.DATABASE_URL)
+                await clean_db.start(Settings.DATABASE_URL)
             removed = await cleanup_pg_users(clean_db)
             print(f"[PG] Cleaned up {removed} test rows")
-            await clean_db.shutdown()
+            await clean_db.stop()
         elif pg_db is not None and pg_db.is_initialized:
-            await pg_db.shutdown()
+            await pg_db.stop()
         WAFManager()._rate_limiter._buckets.clear()
         WAFManager()._reputation._records.clear()
         WAFManager()._reputation._active_bans.clear()

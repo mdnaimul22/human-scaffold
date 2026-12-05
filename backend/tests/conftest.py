@@ -80,18 +80,18 @@ async def setup_test_database():
     except (ImportError, ModuleNotFoundError):
         pass
 
-    from src.db import Base, DatabaseManager, create_tables, init_db, shutdown_db
+    from src.db import Base, DatabaseManager, create_tables, get_db_manager
 
     DatabaseManager.reset_instance()
-    init_db(pg_url)
-    mgr = DatabaseManager()
+    mgr = get_db_manager()
+    await mgr.start(pg_url)
     async with mgr.engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
     await create_tables()
     yield
     async with mgr.engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
-    await shutdown_db()
+    await mgr.stop()
     DatabaseManager.reset_instance()
 
 

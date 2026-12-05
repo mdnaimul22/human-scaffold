@@ -7,6 +7,7 @@ T = TypeVar("T")
 _LAZY_EXPORTS: dict[str, str] = {
     # manager.py
     "WAFManager": ".manager",
+    "get_waf_manager": ".manager",
     # schema
     "ThreatCategory": ".schema",
     "RuleMatch": ".schema",

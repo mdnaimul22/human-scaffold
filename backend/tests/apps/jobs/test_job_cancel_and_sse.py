@@ -236,7 +236,7 @@ async def test_cancel_running_job_releases_resources_dedup_and_emits_sse(redis_h
             assert res_again.status == JobStatus.CANCELED
     finally:
         await sse._broker.unsubscribe(sub)
-        await mgr.shutdown()
+        await mgr.stop()
         await sse.stop()
 
 
@@ -282,7 +282,7 @@ async def test_cancel_job_cross_worker_redis_pubsub_abort(redis_hub) -> None:
         assert "canceled_from_worker_b" in job.message
         assert mgr.control.active_tokens == 0
     finally:
-        await mgr.shutdown()
+        await mgr.stop()
         await sse.stop()
 
 
@@ -325,5 +325,5 @@ async def test_cancel_job_validation_not_found_and_permission_guards(redis_hub) 
         assert ok.canceled is True
         await asyncio.wait_for(worker_task, timeout=5.0)
     finally:
-        await mgr.shutdown()
+        await mgr.stop()
         await sse.stop()

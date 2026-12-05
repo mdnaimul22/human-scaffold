@@ -120,30 +120,30 @@ class TunnelManager:
     async def _on_env_changed(self, changes: EnvChanges) -> None:
         if not Settings.TUNNEL_MANAGER:
             logger.info("tunnel.manager.disabled_via_hot_reload")
-            await self.deactivate_async()
+            await self.deactivate()
             self._state = TunnelState.DISABLED
             self._persist_state()
             return
         if not Settings.TUNNEL:
             if self._adapter is not None or self._state != TunnelState.STANDBY:
                 logger.info("tunnel.manager.deactivating_via_hot_reload")
-                await self.deactivate_async()
+                await self.deactivate()
             return
         needs_restart = bool(_RECONFIG_KEYS.intersection(changes.keys()))
         if needs_restart and self._adapter is not None:
             logger.info("tunnel.manager.restarting_on_config_change")
-            await self.deactivate_async()
-            await self.activate_async()
+            await self.deactivate()
+            await self.activate()
             return
         if self._state in {TunnelState.STANDBY, TunnelState.DISABLED, TunnelState.ERROR}:
             logger.info("tunnel.manager.activating_via_hot_reload")
-            await self.activate_async()
+            await self.activate()
 
     async def _check_config_reload(self) -> list[str]:
         changes = await get_env_reloader().check_entry_async("tunnel")
         return sorted(changes.keys())
 
-    async def activate_async(self, provider: Optional[str] = None, port: Optional[int] = None) -> Optional[str]:
+    async def activate(self, provider: Optional[str] = None, port: Optional[int] = None) -> Optional[str]:
         lock = self._get_op_lock()
         async with lock:
             return await self._activate_unlocked(provider=provider, port=port)
@@ -208,7 +208,7 @@ class TunnelManager:
         logger.info(f"tunnel.manager.active provider={resolved_provider.value} target={target_host}:{target_port} url={url}")
         return url
 
-    async def deactivate_async(self) -> bool:
+    async def deactivate(self) -> bool:
         lock = self._get_op_lock()
         async with lock:
             target = TunnelState.STANDBY if Settings.TUNNEL_MANAGER else TunnelState.DISABLED
@@ -253,7 +253,7 @@ class TunnelManager:
         self._state = TunnelState.RECONNECTING
         backoff = self._compute_backoff_sec()
         logger.warning(f"tunnel.manager.reconnecting attempt={self._restart_count}/{Settings.TUNNEL_MAX_RESTARTS} backoff={backoff:.1f}s")
-        await self.deactivate_async()
+        await self.deactivate()
         if backoff > 0.0 and self._stop_event is not None:
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=backoff)
@@ -261,9 +261,9 @@ class TunnelManager:
             except asyncio.TimeoutError:
                 logger.debug(f"tunnel.manager.backoff_elapsed attempt={self._restart_count}")
         if Settings.TUNNEL_MANAGER and Settings.TUNNEL:
-            await self.activate_async()
+            await self.activate()
 
-    async def poll_once_async(self) -> bool:
+    async def poll_once(self) -> bool:
         await self._check_config_reload()
         if not Settings.TUNNEL_MANAGER:
             return False
@@ -280,11 +280,11 @@ class TunnelManager:
                 break
             except asyncio.TimeoutError:
                 logger.debug("tunnel.manager.supervisor_tick")
-            keep_running = await self.poll_once_async()
+            keep_running = await self.poll_once()
             if not keep_running:
                 break
 
-    async def start_async(self) -> Optional[str]:
+    async def start(self) -> Optional[str]:
         self._sync_config_state()
         if not Settings.TUNNEL_MANAGER:
             self._state = TunnelState.DISABLED
@@ -298,9 +298,9 @@ class TunnelManager:
             self._persist_state()
             logger.info(f"TunnelManager running in standby (TUNNEL=false); watching {Settings.TUNNEL_CONFIG_FILE}")
             return None
-        return await self.activate_async()
+        return await self.activate()
 
-    async def stop_async(self) -> None:
+    async def stop(self) -> None:
         if self._stop_event is not None:
             self._stop_event.set()
         task = self._watch_task
@@ -311,7 +311,7 @@ class TunnelManager:
                 await task
             except asyncio.CancelledError:
                 logger.debug("TunnelManager supervisor task cancelled on shutdown")
-        await self.deactivate_async()
+        await self.deactivate()
         self._state = TunnelState.DISABLED
         self._persist_state()
         logger.info("TunnelManager stopped cleanly")

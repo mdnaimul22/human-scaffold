@@ -1,4 +1,5 @@
 from __future__ import annotations
+import asyncio
 import threading
 from typing import Callable, Optional
 from src.config import Settings, exists, read_json, setup_logger
@@ -96,7 +97,7 @@ class DockerManager:
                 self._started_by_us.add(name)
         return success
 
-    def ensure_all(self) -> dict[str, bool]:
+    def _start_sync(self) -> dict[str, bool]:
         with self._lock:
             active_names = list(self._specs.keys())
         results: dict[str, bool] = {}
@@ -109,6 +110,9 @@ class DockerManager:
                 logger.warning(f"Container '{name}' failed to reach active state.")
         return results
 
+    async def start(self) -> dict[str, bool]:
+        return await asyncio.to_thread(self._start_sync)
+
     def stop_container(self, name: str) -> bool:
         spec = self.get_spec(name)
         if spec is None:
@@ -120,16 +124,17 @@ class DockerManager:
                 self._started_by_us.discard(name)
         return stopped
 
-    def stop_all(self) -> None:
+    def _stop_sync(self) -> None:
+        if not Settings.STOP_ON_SHUTDOWN:
+            return
         with self._lock:
             to_stop = list(self._started_by_us)
         for name in to_stop:
             self.stop_container(name)
         logger.info("All Docker managed containers stopped.")
 
-    def shutdown(self) -> None:
-        if Settings.STOP_ON_SHUTDOWN:
-            self.stop_all()
+    async def stop(self) -> None:
+        await asyncio.to_thread(self._stop_sync)
 
     def get_status(self, name: str) -> State:
         spec = self.get_spec(name)

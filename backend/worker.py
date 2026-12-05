@@ -9,10 +9,9 @@ from src.apps import (
     get_system_manager,
 )
 from src.config import Settings, setup_logger, shutdown_logger
-from src.db import DatabaseManager
+from src.db import get_db_manager
 
 logger = setup_logger(boss_name="worker.txt")
-db_manager = DatabaseManager()
 
 
 async def _startup_domain_worker() -> None:
@@ -33,13 +32,14 @@ async def run_worker() -> None:
         except NotImplementedError:
             pass
 
-    db_manager.initialize(Settings.DATABASE_URL)
-    await db_manager.create_tables()
+    db_mgr = get_db_manager()
+    await db_mgr.start(Settings.DATABASE_URL)
+    await db_mgr.create_tables()
     await get_redis_manager().start()
     await get_sse_manager().start()
 
     sys_mgr = get_system_manager()
-    await sys_mgr.start_async()
+    await sys_mgr.start()
 
     job_mgr = get_job_manager()
     await job_mgr.start()
@@ -54,11 +54,11 @@ async def run_worker() -> None:
     finally:
         logger.info("Worker process shutting down...")
         await _shutdown_domain_worker()
-        await job_mgr.shutdown()
+        await job_mgr.stop()
         await get_sse_manager().stop()
-        await sys_mgr.stop_async()
+        await sys_mgr.stop()
         await get_redis_manager().stop()
-        await db_manager.shutdown()
+        await db_mgr.stop()
         shutdown_logger()
 
 

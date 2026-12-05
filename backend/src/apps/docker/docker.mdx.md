@@ -23,10 +23,9 @@
 - `is_image_available(self, image: str) -> bool`: Checks local Docker image cache.
 - `trigger_background_pull(self, image: str, on_complete: Optional[Callable[[], None]] = None) -> None`: Initiates non-blocking background thread download.
 - `ensure_running(self, name: str) -> bool`: Ensures the declared container is running and healthy on its configured port.
-- `ensure_all(self) -> dict[str, bool]`: Bootstraps and health-checks all declared enabled containers.
-- `stop_container(self, name: str, timeout: int = 5) -> bool`: Gracefully stops and de-registers a managed container.
-- `stop_all(self) -> None`: Gracefully stops all containers initiated by the manager instance.
-- `shutdown(self) -> None`: Stops all containers initiated by the manager when `Settings.STOP_ON_SHUTDOWN` is `True`.
+- `async start(self) -> dict[str, bool]`: Bootstraps and health-checks all declared enabled containers.
+- `stop_container(self, name: str) -> bool`: Gracefully stops and de-registers a managed container.
+- `async stop(self) -> None`: Stops all containers initiated by the manager when `Settings.STOP_ON_SHUTDOWN` is `True`.
 - `get_status(self, name: str) -> ContainerState`: Inspects real-time container status and socket responsiveness.
 
 ## Usage Instructions
@@ -34,7 +33,7 @@
 ### 1. Configuration (`env/.docker`) & Manifest (`data/apps/docker/containers.json`)
 `DockerSettings` (`src/config/apps/docker.py`) loads `env/.docker` into `Settings` (`CONFIG_FILE`, `AUTO_INSTALL`, `EXTRA_HOSTS`, `STOP_ON_SHUTDOWN`, `STOP_TIMEOUT_SEC`, `PROBE_TIMEOUT_SEC`).
 
-Copy `data/apps/docker/containers.json.example` to `data/apps/docker/containers.json` (git-ignored) and edit per-container entries. Set `"enabled": true` for containers managed automatically at startup (`DockerManager().ensure_all()`):
+Copy `data/apps/docker/containers.json.example` to `data/apps/docker/containers.json` (git-ignored) and edit per-container entries. Set `"enabled": true` for containers managed automatically at startup (`await get_docker_manager().start()`):
 
 ```json
 {
@@ -59,7 +58,7 @@ Copy `data/apps/docker/containers.json.example` to `data/apps/docker/containers.
 from src.apps.docker import get_docker_manager
 
 docker = get_docker_manager()
-results = docker.ensure_all()            # Start all enabled specs in containers.json
+results = await docker.start()           # Start all enabled specs in containers.json
 ok = docker.ensure_running("app-redis")  # Ensure a single container is healthy on its host_port
 state = docker.get_status("app-redis")   # Inspect ContainerState (status, port_open, is_running)
 docker.stop_container("app-redis")       # Stop a specific container

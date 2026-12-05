@@ -63,10 +63,10 @@ async def test_waf_manager_anomaly_block():
 @pytest.mark.asyncio
 async def test_waf_manager_lifecycle():
     waf = WAFManager()
-    waf.start_flush_task()
+    await waf.start()
     assert waf._bg_task is not None
-    await waf.shutdown()
-    assert waf._bg_task.done() is True
+    await waf.stop()
+    assert waf._bg_task is None
 
 def test_waf_manager_is_allowed_path():
     waf = WAFManager(allowed_prefixes=("/custom/", "/health"))

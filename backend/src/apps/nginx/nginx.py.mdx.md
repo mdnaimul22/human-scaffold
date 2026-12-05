@@ -28,7 +28,7 @@
     - `is_installed() -> bool`
     - `is_running() -> bool`
     - `get_status() -> NginxStatus`
-    - `setup_and_reload() -> bool`
+    - `async start() -> bool`
     - `reload() -> bool`
     - Backward-compatible aliases: `compile_configs`, `deploy_configs`, `test_and_reload`, `ensure_nginx_installed`, `ensure_system_directories`, `cleanup_old_configs`
   - `Installer` (`./helpers/installer.py`)
@@ -94,20 +94,20 @@
 
 ## Work Guidance & Troubleshooting
 
-- **Configuration Changes:** Modify domain names or rate limits in `.env` / `src/config/settings.py`. Calling `NginxManager.setup_and_reload()` automatically detects the hash difference, prunes old files, and deploys the new vhost configurations.
+- **Configuration Changes:** Modify domain names or rate limits in `.env` / `src/config/settings.py`. Calling `await get_nginx_manager().start()` automatically detects the hash difference, prunes old files, and deploys the new vhost configurations.
 - **SSL Certificate Provisioning:** When certbot generates certificates in `/etc/letsencrypt/live/<domain>/`, `Compiler.has_ssl()` returns `True`, switching the vhost template from bootstrap port 80 to port 443 SSL with automatic HTTPS redirection.
 - **ModSecurity Integration:** When `/etc/nginx/modsecurity_includes.conf` is detected on the host, WAF rules are automatically attached to the server blocks.
 
 ## Usage Instructions
 
 ### 1. Automatic Compilation & Reload
-`main.py` runs `NginxManager.setup_and_reload()` during startup; you can also invoke it manually after updating domains or certificates:
+`main.py` runs `await get_nginx_manager().start()` during startup; you can also invoke it manually after updating domains or certificates:
 
 ```python
 from src.apps.nginx import get_nginx_manager
 
 nginx = get_nginx_manager()
-ok = nginx.setup_and_reload()   # Compiles vhosts -> deploys -> runs `nginx -t` -> reloads
+ok = await nginx.start()        # Compiles vhosts -> deploys -> runs `nginx -t` -> reloads
 status = nginx.get_status()     # Inspect installed, running, config hash, active vhosts
 ```
 

@@ -60,10 +60,10 @@ class WAFManager:
     def is_whitelisted(self, ip: str) -> bool:
         return self._reputation.is_whitelisted(ip)
 
-    def start_flush_task(self) -> None:
+    async def start(self) -> None:
         if self._bg_task is None or self._bg_task.done():
             self._bg_task = asyncio.create_task(self._periodic_flush())
-            logger.info(f"WAFManager background flush task started (interval: {_FLUSH_INTERVAL_SECONDS}s)")
+            logger.info(f"WAFManager started (flush_interval={_FLUSH_INTERVAL_SECONDS}s)")
 
     async def _periodic_flush(self) -> None:
         set_telemetry(service="waf")
@@ -75,17 +75,18 @@ class WAFManager:
                 self._reputation.cleanup_expired()
                 self._rate_limiter.cleanup_stale()
 
-    async def shutdown(self) -> None:
+    async def stop(self) -> None:
         if self._bg_task and not self._bg_task.done():
             self._bg_task.cancel()
             try:
                 await self._bg_task
             except asyncio.CancelledError as err:
                 logger.debug(f"WAFManager background task cancelled cleanly: {err}")
+        self._bg_task = None
         async with self._lock:
             self._reputation.flush()
             self._traffic_store.flush()
-        logger.info("WAFManager shutdown complete with disk flush")
+        logger.info("WAFManager stopped cleanly with disk flush")
 
     async def inspect(
         self,
@@ -225,3 +226,7 @@ class WAFManager:
 
     def unban_ip(self, ip: str) -> bool:
         return self._reputation.unban(ip)
+
+
+def get_waf_manager() -> WAFManager:
+    return WAFManager()

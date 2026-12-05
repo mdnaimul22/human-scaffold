@@ -36,11 +36,11 @@ def test_system_manager_singleton_lifecycle() -> None:
 async def test_system_manager_start_stop() -> None:
     sm = get_system_manager()
     sm.reaper_interval = 0.05
-    sm.start()
+    await sm.start()
     assert sm._running is True
     assert sm._reaper_task is not None
     await asyncio.sleep(0.06)
-    sm.stop()
+    await sm.stop()
     assert sm._running is False
     assert sm._reaper_task is None
 
@@ -201,9 +201,9 @@ async def test_system_manager_user_tier_permit_allocation() -> None:
 
 
 @pytest.mark.asyncio
-async def test_system_manager_start_async_banner_status_and_config_reload() -> None:
+async def test_system_manager_start_banner_status_and_config_reload() -> None:
     sm = get_system_manager()
-    snap = await sm.start_async()
+    snap = await sm.start()
     try:
         assert snap.cpu.logical_cores >= 1
         status = await sm.get_status_snapshot_async(force_refresh=False)
@@ -244,7 +244,7 @@ async def test_system_manager_start_async_banner_status_and_config_reload() -> N
         sm.release_workload_slot("network")
         assert sm.get_active_count("network") == 0
     finally:
-        await sm.stop_async()
+        await sm.stop()
 
 
 @pytest.mark.asyncio

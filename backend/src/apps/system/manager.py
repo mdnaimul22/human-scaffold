@@ -129,8 +129,21 @@ class SystemManager:
             inst = cls._instance
             cls._instance = None
         if inst is not None:
-            inst.stop()
-            inst.probe.shutdown()
+            inst._cancel_tasks_and_probe()
+
+    def _cancel_tasks_and_probe(self) -> list[asyncio.Task[None]]:
+        with self._lock:
+            was_running = self._running
+            self._running = False
+            tasks = [t for t in (self._reaper_task, self._sampler_task) if t is not None and not t.done()]
+            for task in tasks:
+                task.cancel()
+            self._reaper_task = None
+            self._sampler_task = None
+        self.probe.shutdown()
+        if was_running:
+            logger.info("SystemManager stopped")
+        return tasks
 
     def _spawn_background_tasks(self) -> None:
         try:
@@ -148,16 +161,7 @@ class SystemManager:
     ) -> tuple[LoadLevel, str, GpuHealthState, str, SystemResourceBudget]:
         return self.governor.evaluate_state(snapshot)
 
-    def start(self) -> None:
-        with self._lock:
-            if self._running:
-                return
-            self._running = True
-            self._sync_config_state()
-            self._spawn_background_tasks()
-        logger.info("SystemManager started")
-
-    async def start_async(self) -> HardwareTelemetrySnapshot:
+    async def start(self) -> HardwareTelemetrySnapshot:
         with self._lock:
             already_running = self._running
             self._running = True
@@ -178,24 +182,8 @@ class SystemManager:
         logger.info("SystemManager started")
         return snapshot
 
-    def stop(self) -> None:
-        with self._lock:
-            if not self._running:
-                return
-            self._running = False
-            if self._reaper_task is not None and not self._reaper_task.done():
-                self._reaper_task.cancel()
-            self._reaper_task = None
-            if self._sampler_task is not None and not self._sampler_task.done():
-                self._sampler_task.cancel()
-            self._sampler_task = None
-        self.probe.shutdown()
-        logger.info("SystemManager stopped")
-
-    async def stop_async(self) -> None:
-        with self._lock:
-            tasks = [t for t in (self._reaper_task, self._sampler_task) if t is not None and not t.done()]
-        self.stop()
+    async def stop(self) -> None:
+        tasks = self._cancel_tasks_and_probe()
         for task in tasks:
             try:
                 await task

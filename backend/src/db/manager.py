@@ -95,13 +95,13 @@ class DatabaseManager:
     _instance: DatabaseManager | None = None
     _initialized: bool = False
 
-    def __new__(cls, database_url: str | None = None, echo: bool = False) -> DatabaseManager:
+    def __new__(cls) -> DatabaseManager:
         if cls._instance is None:
             cls._instance = super().__new__(cls)
             cls._instance._initialized = False
         return cls._instance
 
-    def __init__(self, database_url: str | None = None, echo: bool = False) -> None:
+    def __init__(self) -> None:
         if self._initialized:
             return
         self._lock = threading.Lock()
@@ -115,15 +115,13 @@ class DatabaseManager:
         self._shard_factories: tuple[async_sessionmaker[AsyncSession], ...] = ()
         self._shard_table_names: frozenset[str] = frozenset()
         self._aux_pools: dict[str, AuxPoolEntry] = {}
-        if database_url is not None:
-            self.initialize(database_url, echo=echo)
         self._initialized = True
 
     @classmethod
     def reset_instance(cls) -> None:
         cls._instance = None
 
-    def initialize(
+    async def start(
         self,
         database_url: str,
         echo: bool = False,
@@ -355,7 +353,7 @@ class DatabaseManager:
             status[f"aux:{name}"] = await self._ping_engine(entry.engine)
         return status
 
-    async def shutdown(self) -> None:
+    async def stop(self) -> None:
         with self._lock:
             engines: list[AsyncEngine] = []
             if self._engine is not None:
@@ -375,7 +373,7 @@ class DatabaseManager:
         for eng in engines:
             await eng.dispose()
         if engines:
-            logger.info(f"PostgreSQL engines gracefully shut down (count={len(engines)})")
+            logger.info(f"PostgreSQL engines gracefully stopped (count={len(engines)})")
 
 
 def get_db_manager() -> DatabaseManager:
@@ -393,14 +391,6 @@ async def session_scope() -> AsyncGenerator[AsyncSession, None]:
     mgr = get_db_manager()
     async with mgr.session_scope() as session:
         yield session
-
-
-def init_db(database_url: str, echo: bool = False) -> None:
-    get_db_manager().initialize(database_url, echo=echo)
-
-
-async def shutdown_db() -> None:
-    await get_db_manager().shutdown()
 
 
 async def create_tables(domain_root: str = "src/db/domain") -> None:

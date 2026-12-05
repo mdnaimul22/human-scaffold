@@ -22,6 +22,6 @@
 ## Runtime Contracts
 
 - Always configure via `env/.db` (`DATABASE_URL`, `DATABASE_READ_URLS`, `DATABASE_SHARD_URLS`, `DATABASE_POOL_SIZE`, `DATABASE_MAX_OVERFLOW`, `DATABASE_POOL_TIMEOUT_SEC`, `DATABASE_POOL_RECYCLE_SEC`, `DATABASE_STATEMENT_TIMEOUT_MS`, `DATABASE_USE_PGBOUNCER`).
-- `DatabaseManager.initialize()` fails fast with `ValidationError` on any non-`postgresql+asyncpg://` URL.
+- `DatabaseManager.start()` fails fast with `ValidationError` on any non-`postgresql+asyncpg://` URL.
 - `DatabaseManager.ping_all()` probes `primary`, all `read_*`, all `shard_*`, and all `aux:*` pools.
-- `DatabaseManager.shutdown()` disposes every active engine across the entire topology.
+- `DatabaseManager.stop()` disposes every active engine across the entire topology.

@@ -21,7 +21,7 @@
 ## Runtime Contracts
 
 - **Singleton Pattern:** Access via `TunnelManager()` or `get_tunnel_manager()`.
-- **Fail-Safe Disablement:** When `TUNNEL_MANAGER=false` (or `TUNNEL=false`), `start_async()` is a clean no-op and returns `None`.
+- **Fail-Safe Disablement:** When `TUNNEL_MANAGER=false` (or `TUNNEL=false`), `start()` is a clean no-op and returns `None`.
 - **Single-Operation Lock:** Per-event-loop `asyncio.Lock` prevents overlapping start/stop/restart races.
 
 ## Usage Instructions
@@ -41,16 +41,16 @@ TUNNEL_TAILSCALE_HTTPS_PORT=443
 ```
 
 ### 2. Programmatic Control
-`main.py` calls `await get_tunnel_manager().start_async()` on startup and `await get_tunnel_manager().stop_async()` on shutdown. You can also control or inspect it directly:
+`main.py` calls `await get_tunnel_manager().start()` on startup and `await get_tunnel_manager().stop()` on shutdown. You can also control or inspect it directly:
 
 ```python
 from src.apps.tunnel import get_tunnel_manager
 
 tm = get_tunnel_manager()
-public_url = await tm.activate_async(provider="cloudflared", port=7250)
+public_url = await tm.activate(provider="cloudflared", port=7250)
 status = tm.get_status()            # TunnelStatus(state, public_url, provider, ...)
 active_origin = tm.get_active_origin()
-await tm.deactivate_async()
+await tm.deactivate()
 ```
 
 ## Verification

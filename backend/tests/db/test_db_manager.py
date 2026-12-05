@@ -31,7 +31,7 @@ def test_uninitialized_manager_raises():
 async def test_manager_lifecycle_and_sessions():
     pg_url = await ensure_live_postgres()
     mgr = DatabaseManager()
-    mgr.initialize(pg_url)
+    await mgr.start(pg_url)
 
     assert await mgr.ping() is True
 
@@ -47,5 +47,5 @@ async def test_manager_lifecycle_and_sessions():
         res = await session.execute(text("SELECT 200"))
         assert res.scalar_one() == 200
 
-    await mgr.shutdown()
+    await mgr.stop()
     assert await mgr.ping() is False

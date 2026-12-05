@@ -35,7 +35,8 @@ def test_postgres_settings_loaded_and_zero_sqlite() -> None:
     assert isinstance(Settings.DATABASE_USE_PGBOUNCER, bool)
 
 
-def test_strict_postgres_url_guard_and_sanitization() -> None:
+@pytest.mark.asyncio
+async def test_strict_postgres_url_guard_and_sanitization() -> None:
     assert sanitize_db_url("postgresql+asyncpg://app:secret@127.0.0.1:5432/app") == "127.0.0.1:5432/app"
     assert sanitize_db_url("postgresql+asyncpg://127.0.0.1:5432/mydb") == "127.0.0.1:5432/mydb"
 
@@ -49,13 +50,13 @@ def test_strict_postgres_url_guard_and_sanitization() -> None:
         "postgresql://user:pass@localhost/db",
     ):
         with pytest.raises(ValidationError):
-            mgr.initialize(bad_url)
+            await mgr.start(bad_url)
 
 
 @pytest.mark.asyncio
 async def test_postgres_engine_topology_read_replicas_shards_and_aux_pools() -> None:
     mgr = DatabaseManager()
-    mgr.initialize(
+    await mgr.start(
         "postgresql+asyncpg://app:secret@127.0.0.1:5432/primary_db",
         read_urls=(
             "postgresql+asyncpg://app:secret@127.0.0.1:5433/read_0",
@@ -112,7 +113,7 @@ async def test_postgres_engine_topology_read_replicas_shards_and_aux_pools() -> 
         "aux:audit": True,
     }
 
-    await mgr.shutdown()
+    await mgr.stop()
     with pytest.raises(ExternalServiceError):
         _ = mgr.engine
     assert mgr.has_read_replicas is False
@@ -120,7 +121,8 @@ async def test_postgres_engine_topology_read_replicas_shards_and_aux_pools() -> 
     assert mgr.has_aux_pool("audit") is False
 
 
-def test_pgbouncer_and_statement_timeout_connect_args(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.asyncio
+async def test_pgbouncer_and_statement_timeout_connect_args(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Settings, "DATABASE_USE_PGBOUNCER", True)
     monkeypatch.setattr(Settings, "DATABASE_STATEMENT_TIMEOUT_MS", 12000)
 
@@ -134,7 +136,7 @@ def test_pgbouncer_and_statement_timeout_connect_args(monkeypatch: pytest.Monkey
 
     with patch("src.db.manager.create_async_engine", side_effect=_fake_create_engine):
         mgr = DatabaseManager()
-        mgr.initialize("postgresql+asyncpg://app:app@127.0.0.1:6432/app")
+        await mgr.start("postgresql+asyncpg://app:app@127.0.0.1:6432/app")
 
     connect_args = captured_kwargs.get("connect_args")
     assert connect_args == {

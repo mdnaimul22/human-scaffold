@@ -41,7 +41,7 @@ def test_system_status_router_dev_and_localhost_only_guard(monkeypatch: pytest.M
 @pytest.mark.asyncio
 async def test_circuit_breaker_fallback_permit() -> None:
     sm = SystemManager.get_instance()
-    await sm.start_async()
+    await sm.start()
     try:
         for _ in range(Settings.SYSTEM_BREAKER_FAILURE_THRESHOLD):
             sm.notify_hardware_anomaly("gpu", "simulated hardware failure")
@@ -54,4 +54,4 @@ async def test_circuit_breaker_fallback_permit() -> None:
         finally:
             sm.release_resource_permit(fallback_permit)
     finally:
-        await sm.stop_async()
+        await sm.stop()

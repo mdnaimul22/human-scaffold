@@ -76,7 +76,7 @@ class JobManager:
         self.monitor.start()
         logger.info("JobManager started")
 
-    async def shutdown(self) -> None:
+    async def stop(self) -> None:
         for job in list(self._jobs.values()):
             if not job.is_terminal:
                 job.fail("ServerShutdown: Job interrupted by server shutdown.")
@@ -86,7 +86,7 @@ class JobManager:
         )
         await self.monitor.shutdown()
         self.control.pools.shutdown()
-        logger.info("JobManager shutdown")
+        logger.info("JobManager stopped")
 
     def register_handler(
         self,

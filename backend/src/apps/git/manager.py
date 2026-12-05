@@ -71,7 +71,7 @@ class GitManager:
     @classmethod
     def reset_instance(cls) -> None:
         if cls._instance is not None:
-            cls._instance.stop_all()
+            cls._instance._stop_sync()
         cls._instance = None
         cls._initialized = False
 
@@ -252,14 +252,18 @@ class GitManager:
         logger.info(f"Started git sync worker: {project_id}")
         return True
 
-    def start_all(self) -> dict[str, bool]:
+    def _start_sync(self) -> dict[str, bool]:
         if not Settings.GITSYNC_ENABLED:
             logger.info("GitSync is disabled via env/.gitsync")
             return {}
         results: dict[str, bool] = {}
         for proj in self._registry.load_registry():
             results[proj.id] = self.start_project(proj.id)
+        logger.info(f"GitManager started ({len(results)} project(s))")
         return results
+
+    async def start(self) -> dict[str, bool]:
+        return await asyncio.to_thread(self._start_sync)
 
     def stop_project(self, project_id: str, timeout: float = 5.0) -> bool:
         with self._lock:
@@ -275,7 +279,7 @@ class GitManager:
         logger.info(f"Stopped git sync worker: {project_id}")
         return True
 
-    def stop_all(self, timeout: float = 5.0) -> None:
+    def _stop_sync(self, timeout: float = 5.0) -> None:
         with self._lock:
             states = list(self._workers.values())
             for state in states:
@@ -285,7 +289,10 @@ class GitManager:
             state.thread.join(timeout=timeout)
         with self._lock:
             self._workers.clear()
-        logger.info("All git sync workers stopped")
+        logger.info("GitManager stopped")
+
+    async def stop(self, timeout: float = 5.0) -> None:
+        await asyncio.to_thread(self._stop_sync, timeout)
 
     def is_running(self, project_id: str) -> bool:
         with self._lock:

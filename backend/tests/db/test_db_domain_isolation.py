@@ -22,7 +22,7 @@ def reset_db_singleton():
 async def test_system_runs_and_authenticates_when_domain_is_deleted():
     pg_url = await ensure_live_postgres()
     mgr = DatabaseManager()
-    mgr.initialize(pg_url)
+    await mgr.start(pg_url)
     try:
         async with mgr.engine.begin() as conn:
             await conn.run_sync(Base.metadata.drop_all)
@@ -52,7 +52,7 @@ async def test_system_runs_and_authenticates_when_domain_is_deleted():
             assert profile["email"] == "isolated@example.com"
             assert profile["metadata"] == {}
     finally:
-        await mgr.shutdown()
+        await mgr.stop()
 
 
 @pytest.mark.asyncio
@@ -81,7 +81,7 @@ async def test_dynamic_new_domain_creation_and_removal_lifecycle():
         sys.modules["src.db.domain.cv_builder.models"] = fake_models
         write_text(f"{cv_pkg_dir}/models.py", "")
 
-        mgr.initialize(pg_url)
+        await mgr.start(pg_url)
         async with mgr.engine.begin() as conn:
             await conn.exec_driver_sql('DROP TABLE IF EXISTS "cv_documents"')
         applied = await mgr.migrate(domain_root=sandbox_root)
@@ -100,7 +100,7 @@ async def test_dynamic_new_domain_creation_and_removal_lifecycle():
         pruned = await mgr.prune_orphans(domain_root=sandbox_root)
         assert pruned == ["cv_documents"]
     finally:
-        await mgr.shutdown()
+        await mgr.stop()
         delete(sandbox_root)
         if "cv_documents" in Base.metadata.tables:
             Base.metadata.remove(Base.metadata.tables["cv_documents"])

@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 import asyncio
+from typing import Awaitable
 
 import uvicorn
 from fastapi import FastAPI
@@ -14,23 +15,22 @@ from src.helpers import (
     kill_pid,
 )
 from src.apps import (
-    DockerManager,
-    NginxManager,
-    WAFManager,
+    get_docker_manager,
     get_git_manager,
     get_job_manager,
+    get_nginx_manager,
     get_redis_manager,
     get_sse_manager,
     get_system_manager,
     get_tunnel_manager,
+    get_waf_manager,
 )
-from src.db import DatabaseManager
+from src.db import get_db_manager
 from src.providers import get_proxy_manager
 from src.routers import auth_router, domain_routers, jobs_router, sse_router, system_router
 from src.services.apps.sse import get_sse_service
 
 logger = setup_logger(boss_name="main.txt")
-db_manager = DatabaseManager()
 _embedded_worker_stop: asyncio.Event | None = None
 _embedded_worker_task: asyncio.Task[None] | None = None
 
@@ -42,31 +42,37 @@ _embedded_worker_task: asyncio.Task[None] | None = None
     retryable=(OSError, ConnectionError, TimeoutError, SQLAlchemyError),
 )
 async def _init_database() -> None:
-    await db_manager.create_tables()
-    await db_manager.migrate()
+    db_mgr = get_db_manager()
+    await db_mgr.create_tables()
+    await db_mgr.migrate()
+
+
+async def _start_optional(name: str, coro: Awaitable[object]) -> None:
+    try:
+        await coro
+    except Exception as e:
+        logger.error(f"Failed to start {name} on startup: {e}")
+
+
+async def _stop_safe(name: str, coro: Awaitable[object]) -> None:
+    try:
+        await coro
+    except Exception as e:
+        logger.error(f"Failed to stop {name} on shutdown: {e}")
 
 
 async def _startup_apps() -> None:
-    try:
-        docker_results = await asyncio.to_thread(DockerManager().ensure_all)
-        for name, ok in docker_results.items():
-            if not ok:
-                logger.warning(f"Docker container '{name}' failed to reach active state.")
-    except Exception as e:
-        logger.error(f"DockerManager execution failed: {e}")
+    await _start_optional("DockerManager", get_docker_manager().start())
 
-    db_manager.initialize(Settings.DATABASE_URL)
+    await get_db_manager().start(Settings.DATABASE_URL)
     await _init_database()
     logger.info("Database initialized & schema migrated")
 
     await get_redis_manager().start()
-    logger.info("RedisManager initialized")
-
     await get_sse_manager().start()
-    logger.info("SseManager initialized")
 
     sys_mgr = get_system_manager()
-    await sys_mgr.start_async()
+    await sys_mgr.start()
 
     job_mgr = get_job_manager()
     await job_mgr.start()
@@ -74,60 +80,24 @@ async def _startup_apps() -> None:
     sse_svc.register_jobs_guard(job_mgr)
     sse_svc.bind_system_events(sys_mgr)
 
-    try:
-        if NginxManager.setup_and_reload():
-            logger.info("Nginx automated setup and reload succeeded.")
-        else:
-            logger.warning("Nginx automated setup failed.")
-    except Exception as e:
-        logger.error(f"Failed to run Nginx manager on startup: {e}")
-
-    WAFManager().start_flush_task()
-
-    try:
-        git_results = get_git_manager().start_all()
-        logger.info(f"GitManager autonomous workers started: {git_results}")
-    except Exception as e:
-        logger.error(f"Failed to start GitManager on startup: {e}")
-
-    try:
-        await get_tunnel_manager().start_async()
-    except Exception as e:
-        logger.error(f"Failed to start TunnelManager on startup: {e}")
-
-    try:
-        await get_proxy_manager().start_async()
-    except Exception as e:
-        logger.error(f"Failed to start ProxyManager on startup: {e}")
+    await _start_optional("NginxManager", get_nginx_manager().start())
+    await get_waf_manager().start()
+    await _start_optional("GitManager", get_git_manager().start())
+    await _start_optional("TunnelManager", get_tunnel_manager().start())
+    await _start_optional("ProxyManager", get_proxy_manager().start())
 
 
 async def _shutdown_apps() -> None:
-    try:
-        await get_proxy_manager().stop_async()
-    except Exception as e:
-        logger.error(f"Failed to stop ProxyManager on shutdown: {e}")
-
-    try:
-        await get_tunnel_manager().stop_async()
-    except Exception as e:
-        logger.error(f"Failed to stop TunnelManager on shutdown: {e}")
-
-    try:
-        await asyncio.to_thread(get_git_manager().stop_all)
-        logger.info("GitManager workers stopped cleanly.")
-    except Exception as e:
-        logger.error(f"Failed to stop GitManager on shutdown: {e}")
-
-    await WAFManager().shutdown()
-    await get_job_manager().shutdown()
-    await get_sse_manager().stop()
-    await get_system_manager().stop_async()
-    await get_redis_manager().stop()
-    await db_manager.shutdown()
-    try:
-        await asyncio.to_thread(DockerManager().shutdown)
-    except Exception as e:
-        logger.error(f"Failed to stop Docker containers on shutdown: {e}")
+    await _stop_safe("ProxyManager", get_proxy_manager().stop())
+    await _stop_safe("TunnelManager", get_tunnel_manager().stop())
+    await _stop_safe("GitManager", get_git_manager().stop())
+    await _stop_safe("WAFManager", get_waf_manager().stop())
+    await _stop_safe("JobManager", get_job_manager().stop())
+    await _stop_safe("SseManager", get_sse_manager().stop())
+    await _stop_safe("SystemManager", get_system_manager().stop())
+    await _stop_safe("RedisManager", get_redis_manager().stop())
+    await _stop_safe("DatabaseManager", get_db_manager().stop())
+    await _stop_safe("DockerManager", get_docker_manager().stop())
 
 
 async def _startup_domain() -> None:

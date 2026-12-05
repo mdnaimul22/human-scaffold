@@ -46,7 +46,7 @@ async def test_redis_stream_mode_requires_connected_redis() -> None:
         with pytest.raises(ExternalServiceError):
             await jm.submit("j_no_redis", "demo_svc", "127.0.0.1", workload_type="io")
     finally:
-        await jm.shutdown()
+        await jm.stop()
 
 
 @pytest.mark.asyncio
@@ -151,8 +151,8 @@ async def test_api_pod_enqueues_and_separate_worker_pod_executes_by_priority_liv
             assert await redis.get("job:dedup:h_cancel_1") is None
             assert await redis.get("job:dedup:h_guest_1") is None
     finally:
-        await api_jm.shutdown()
-        await worker_jm.shutdown()
+        await api_jm.stop()
+        await worker_jm.stop()
         await sse.stop()
         await redis.delete_pattern("*")
         await redis.stop()
@@ -258,7 +258,7 @@ async def test_stream_worker_pull_before_dequeue_wfq_and_dead_letter_live_redis(
             assert dead_state["status"] == "failed"
             assert "max stream delivery" in dead_state["message"].lower()
     finally:
-        await jm.shutdown()
+        await jm.stop()
         await sse.stop()
         await redis.delete_pattern("*")
         await redis.stop()
@@ -381,7 +381,7 @@ async def test_stream_worker_requeues_transient_infra_error_and_sync_db_retries(
             await rec.sync_db()
         assert db_calls == 3
     finally:
-        await jm.shutdown()
+        await jm.stop()
         await sse.stop()
         await redis.delete_pattern("*")
         await redis.stop()

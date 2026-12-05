@@ -25,8 +25,8 @@
     - `is_banned(self, ip: str) -> bool`
     - `is_whitelisted(self, ip: str) -> bool`
     - `is_allowed_path(self, path: str) -> bool`
-    - `start_flush_task(self) -> None`
-    - `async shutdown(self) -> None`
+    - `async start(self) -> None`
+    - `async stop(self) -> None`
     - `async inspect(self, ip: str, path: str, query: str = "", headers: dict[str, str] | None = None, method: str = "GET") -> InspectionResult`
     - `async check_request(self, ip: str, path: str, query: str = "", headers: dict[str, str] | None = None, method: str = "GET") -> bool`
     - `async track_url(self, path: str, status_code: int) -> None`
@@ -124,7 +124,7 @@
 ## Usage Instructions
 
 ### 1. Automatic HTTP Middleware Protection
-`WAFManager` is automatically wired into the FastAPI request pipeline via `register_middleware()` (`src/helpers/middleware.py`) and started/stopped in `main.py` (`WAFManager().start_flush_task()` / `await WAFManager().shutdown()`).
+`WAFManager` is automatically wired into the FastAPI request pipeline via `register_middleware()` (`src/helpers/middleware.py`) and started/stopped in `main.py` (`await get_waf_manager().start()` / `await get_waf_manager().stop()`).
 
 ### 2. Programmatic Inspection & IP Ban Control
 ```python

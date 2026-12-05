@@ -42,11 +42,11 @@ async def test_manager_disabled_via_master_switch(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(Settings, "TUNNEL_MANAGER", False)
     monkeypatch.setattr(Settings, "TUNNEL", True)
     mgr = get_tunnel_manager()
-    url = await mgr.start_async()
+    url = await mgr.start()
     assert url is None
     assert mgr.get_status().state == TunnelState.DISABLED
     assert mgr._watch_task is None
-    await mgr.stop_async()
+    await mgr.stop()
 
 
 @pytest.mark.asyncio
@@ -56,7 +56,7 @@ async def test_manager_standby_when_tunnel_false(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(Settings, "TUNNEL_POLL_INTERVAL_SEC", 0.05)
     mgr = get_tunnel_manager()
     try:
-        url = await mgr.start_async()
+        url = await mgr.start()
         assert url is None
         status = mgr.get_status()
         assert status.state == TunnelState.STANDBY
@@ -64,7 +64,7 @@ async def test_manager_standby_when_tunnel_false(monkeypatch: pytest.MonkeyPatch
         assert status.tunnel_enabled is False
         assert mgr._watch_task is not None and not mgr._watch_task.done()
     finally:
-        await mgr.stop_async()
+        await mgr.stop()
 
 
 @pytest.mark.asyncio
@@ -95,28 +95,28 @@ async def test_manager_activates_and_hot_reloads_env_toggles(monkeypatch: pytest
     write_text(cfg_rel, "TUNNEL_MANAGER=true\nTUNNEL=false\nTUNNEL_PROVIDER=cloudflared\n")
     mgr = get_tunnel_manager()
     try:
-        await mgr.start_async()
+        await mgr.start()
         assert mgr.get_status().state == TunnelState.STANDBY
 
         write_text(cfg_rel, "TUNNEL_MANAGER=true\nTUNNEL=true\nTUNNEL_PROVIDER=cloudflared\n")
-        assert await mgr.poll_once_async() is True
+        assert await mgr.poll_once() is True
         assert mgr.get_status().state == TunnelState.ACTIVE
         assert mgr.get_tunnel_url() == "https://alpha.trycloudflare.com"
         assert mgr.get_active_origin() == "https://alpha.trycloudflare.com"
         assert Settings.PUBLIC_URL == "https://alpha.trycloudflare.com"
 
         write_text(cfg_rel, "TUNNEL_MANAGER=true\nTUNNEL=true\nTUNNEL_PROVIDER=tailscale\n")
-        assert await mgr.poll_once_async() is True
+        assert await mgr.poll_once() is True
         assert mgr.get_tunnel_url() == "https://node.ts.net"
         assert created[0].stop_calls >= 1
 
         write_text(cfg_rel, "TUNNEL_MANAGER=true\nTUNNEL=false\nTUNNEL_PROVIDER=tailscale\n")
-        assert await mgr.poll_once_async() is True
+        assert await mgr.poll_once() is True
         assert mgr.get_status().state == TunnelState.STANDBY
         assert mgr.get_tunnel_url() is None
         assert Settings.PUBLIC_URL is None
     finally:
-        await mgr.stop_async()
+        await mgr.stop()
         if exists(cfg_rel):
             delete(cfg_rel)
 
@@ -151,7 +151,7 @@ async def test_manager_watchdog_restarts_crashed_provider(monkeypatch: pytest.Mo
     mgr = get_tunnel_manager()
     monkeypatch.setattr(mgr, "_compute_backoff_sec", lambda: 0.0)
     try:
-        url1 = await mgr.start_async()
+        url1 = await mgr.start()
         assert url1 == "https://recover-0.trycloudflare.com"
         created[0].alive = False
 
@@ -160,4 +160,4 @@ async def test_manager_watchdog_restarts_crashed_provider(monkeypatch: pytest.Mo
         assert mgr.get_tunnel_url() == "https://recover-1.trycloudflare.com"
         assert mgr.get_status().state == TunnelState.ACTIVE
     finally:
-        await mgr.stop_async()
+        await mgr.stop()

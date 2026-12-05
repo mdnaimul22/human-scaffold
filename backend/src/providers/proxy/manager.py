@@ -88,18 +88,18 @@ class ProxyManager:
     async def _on_env_changed(self, changes: EnvChanges) -> None:
         if not Settings.PROXY_MANAGER:
             logger.info("proxy.manager.disabled_via_hot_reload")
-            await self.deactivate_async()
+            await self.deactivate()
             self._state = ProxyState.DISABLED
             self._persist_state()
             return
         if not Settings.PROXY:
             logger.info("proxy.manager.deactivating_via_hot_reload")
-            await self.deactivate_async()
+            await self.deactivate()
             return
         force_refresh = bool(_REFRESH_TRIGGER_KEYS.intersection(changes.keys()))
         if force_refresh or self._state in {ProxyState.STANDBY, ProxyState.DISABLED, ProxyState.ERROR}:
             logger.info(f"proxy.manager.activating_via_hot_reload force_refresh={force_refresh}")
-            await self.activate_async(force_refresh=force_refresh)
+            await self.activate(force_refresh=force_refresh)
 
     async def _check_config_reload(self) -> list[str]:
         changes = await get_env_reloader().check_entry_async("proxy")
@@ -144,7 +144,7 @@ class ProxyManager:
         else:
             self._state = ProxyState.ACTIVE
 
-    async def refresh_async(self, force: bool = False) -> bool:
+    async def refresh(self, force: bool = False) -> bool:
         lock = self._get_op_lock()
         async with lock:
             return await self._refresh_unlocked(force=force)
@@ -180,7 +180,7 @@ class ProxyManager:
         logger.info(f"proxy.manager.refreshed provider={provider.value} count={len(fetched)}")
         return True
 
-    async def activate_async(self, force_refresh: bool = False) -> bool:
+    async def activate(self, force_refresh: bool = False) -> bool:
         lock = self._get_op_lock()
         async with lock:
             if not force_refresh and not self._proxies:
@@ -192,7 +192,7 @@ class ProxyManager:
                 return True
             return ok
 
-    async def deactivate_async(self) -> None:
+    async def deactivate(self) -> None:
         lock = self._get_op_lock()
         async with lock:
             with self._thread_lock:
@@ -203,12 +203,12 @@ class ProxyManager:
             self._state = ProxyState.STANDBY if Settings.PROXY_MANAGER else ProxyState.DISABLED
             self._persist_state()
 
-    async def poll_once_async(self) -> bool:
+    async def poll_once(self) -> bool:
         await self._check_config_reload()
         if not Settings.PROXY_MANAGER:
             return False
         if Settings.PROXY and self._needs_refresh():
-            await self.refresh_async(force=False)
+            await self.refresh(force=False)
         return True
 
     async def _supervisor_loop(self) -> None:
@@ -221,11 +221,11 @@ class ProxyManager:
                 break
             except asyncio.TimeoutError:
                 logger.debug("proxy.manager.supervisor_tick")
-            keep_running = await self.poll_once_async()
+            keep_running = await self.poll_once()
             if not keep_running:
                 break
 
-    async def start_async(self) -> bool:
+    async def start(self) -> bool:
         self._sync_config_state()
         if not Settings.PROXY_MANAGER:
             self._state = ProxyState.DISABLED
@@ -239,9 +239,9 @@ class ProxyManager:
             self._persist_state()
             logger.info(f"ProxyManager running in standby (PROXY=false); watching {Settings.PROXY_CONFIG_FILE}")
             return True
-        return await self.activate_async(force_refresh=False)
+        return await self.activate(force_refresh=False)
 
-    async def stop_async(self) -> None:
+    async def stop(self) -> None:
         if self._stop_event is not None:
             self._stop_event.set()
         task = self._watch_task
@@ -252,7 +252,7 @@ class ProxyManager:
                 await task
             except asyncio.CancelledError:
                 logger.debug("ProxyManager supervisor task cancelled on shutdown")
-        await self.deactivate_async()
+        await self.deactivate()
         self._state = ProxyState.DISABLED
         self._persist_state()
         logger.info("ProxyManager stopped cleanly")

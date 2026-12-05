@@ -149,14 +149,16 @@ def test_stop_container_and_shutdown_honor_docker_settings(monkeypatch: pytest.M
 
         mgr._started_by_us = {"c-default"}
         monkeypatch.setattr(Settings, "STOP_ON_SHUTDOWN", False)
-        with patch.object(mgr, "stop_all") as mock_stop_all:
-            mgr.shutdown()
-            mock_stop_all.assert_not_called()
+        with patch.object(mgr, "stop_container") as mock_stop_container:
+            import asyncio
+            asyncio.run(mgr.stop())
+            mock_stop_container.assert_not_called()
 
         monkeypatch.setattr(Settings, "STOP_ON_SHUTDOWN", True)
-        with patch.object(mgr, "stop_all") as mock_stop_all:
-            mgr.shutdown()
-            mock_stop_all.assert_called_once()
+        with patch.object(mgr, "stop_container", return_value=True) as mock_stop_container:
+            import asyncio
+            asyncio.run(mgr.stop())
+            mock_stop_container.assert_called_once_with("c-default")
     finally:
         DockerManager.reset_instance()
         delete(cfg_path)
@@ -293,7 +295,7 @@ def test_live_dbx_container_and_internal_network_connectivity() -> None:
     if mgr.get_spec("app-dbx") is None:
         pytest.skip("app-dbx not enabled in runtime containers config")
 
-    results = mgr.ensure_all()
+    results = __import__("asyncio").run(mgr.start())
     assert results.get("app-postgres") is True
     assert results.get("app-redis") is True
     assert results.get("app-dbx") is True

@@ -37,6 +37,7 @@ _MANAGERS: dict[str, str] = {
     "get_tunnel_manager": ".tunnel",
     # waf
     "WAFManager": ".waf",
+    "get_waf_manager": ".waf",
 }
 
 __all__ = list(_MANAGERS.keys())

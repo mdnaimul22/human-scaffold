@@ -35,9 +35,9 @@
     - `sync_project(self, project_id: str) -> SyncResult`
     - `sync_project_async(self, project_id: str) -> SyncResult`
     - `start_project(self, project_id: str) -> bool`
-    - `start_all(self) -> dict[str, bool]`
+    - `async start(self) -> dict[str, bool]`
     - `stop_project(self, project_id: str, timeout: float = 5.0) -> bool`
-    - `stop_all(self, timeout: float = 5.0) -> None`
+    - `async stop(self, timeout: float = 5.0) -> None`
     - `is_running(self, project_id: str) -> bool`
     - `running_ids(self) -> list[str]`
     - `trigger_sync(self, project_id: str) -> bool`
@@ -160,7 +160,7 @@
 - **Zero-Interference Surgical Git Isolation:**
   - Separating managed third-party upstream targets outside `src/` (e.g., `scripts/vendor/`) and using `--only` pathspecs ensures automated upstream sync commits never sweep in unrelated backend source modifications.
 - **Autonomous Startup & Hot-Reload Coordination:**
-  - Register post-sync callbacks via `GitManager().register_sync_callback(...)` during `_startup_domain()` before `GitManager().start_all()` so cold boots and upstream sync events automatically refresh domain catalogs.
+  - Register post-sync callbacks via `get_git_manager().register_sync_callback(...)` during `_startup_domain()` before `await get_git_manager().start()` so cold boots and upstream sync events automatically refresh domain catalogs.
 
 ## Work Guidance
 
@@ -186,9 +186,9 @@ git_mgr = get_git_manager()
 # Register domain hot-reload callback before starting background workers
 git_mgr.register_sync_callback("app-sync", lambda res: print("Synced:", res.copied_targets))
 
-git_mgr.start_all()                 # Start background sync threads for enabled projects
+await git_mgr.start()                 # Start background sync threads for enabled projects
 result = await git_mgr.sync_project_async("app-sync")
-git_mgr.stop_all()                  # Graceful shutdown
+await git_mgr.stop()                  # Graceful shutdown
 ```
 
 ## Verification

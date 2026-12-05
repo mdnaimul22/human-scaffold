@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
+import pytest
 from src.apps.nginx.manager import NginxManager, get_nginx_manager
 
 
@@ -29,7 +30,8 @@ def test_manager_status_and_hash() -> None:
         assert status.config_hash == "hash123"
 
 
-def test_setup_and_reload_skips_when_hash_matches_and_files_exist() -> None:
+@pytest.mark.asyncio
+async def test_start_skips_when_hash_matches_and_files_exist() -> None:
     state_mock = {
         "backend_domain": "api.example.com",
         "frontend_domain": "example.com",
@@ -43,11 +45,12 @@ def test_setup_and_reload_skips_when_hash_matches_and_files_exist() -> None:
     ), patch(
         "src.apps.nginx.helpers.service.Service.start_health_probe"
     ) as mock_probe:
-        assert NginxManager.setup_and_reload() is True
+        assert await get_nginx_manager().start() is True
         assert mock_probe.call_count == 1
 
 
-def test_setup_and_reload_cleans_old_domain() -> None:
+@pytest.mark.asyncio
+async def test_start_cleans_old_domain() -> None:
     state_mock = {
         "backend_domain": "old.example.com",
         "frontend_domain": "example.com",
@@ -73,37 +76,41 @@ def test_setup_and_reload_cleans_old_domain() -> None:
     ) as mock_write, patch(
         "src.apps.nginx.helpers.service.Service.start_health_probe"
     ):
-        assert NginxManager.setup_and_reload() is True
+        assert await get_nginx_manager().start() is True
         assert mock_clean.call_count == 1
         assert mock_write.call_count == 1
 
 
-def test_setup_and_reload_fails_on_installer_installed() -> None:
+@pytest.mark.asyncio
+async def test_start_fails_on_installer_installed() -> None:
     with patch.object(NginxManager, "get_config_hash", return_value="new_hash"), patch(
         "src.apps.nginx.manager.exists", return_value=False
     ), patch("src.apps.nginx.helpers.installer.Installer.ensure_installed", return_value=False):
-        assert NginxManager.setup_and_reload() is False
+        assert await get_nginx_manager().start() is False
 
 
-def test_setup_and_reload_fails_on_installer_dirs() -> None:
+@pytest.mark.asyncio
+async def test_start_fails_on_installer_dirs() -> None:
     with patch.object(NginxManager, "get_config_hash", return_value="new_hash"), patch(
         "src.apps.nginx.manager.exists", return_value=False
     ), patch("src.apps.nginx.helpers.installer.Installer.ensure_installed", return_value=True), patch(
         "src.apps.nginx.helpers.installer.Installer.ensure_dirs", return_value=False
     ):
-        assert NginxManager.setup_and_reload() is False
+        assert await get_nginx_manager().start() is False
 
 
-def test_setup_and_reload_fails_on_compiler() -> None:
+@pytest.mark.asyncio
+async def test_start_fails_on_compiler() -> None:
     with patch.object(NginxManager, "get_config_hash", return_value="new_hash"), patch(
         "src.apps.nginx.manager.exists", return_value=False
     ), patch("src.apps.nginx.helpers.installer.Installer.ensure_installed", return_value=True), patch(
         "src.apps.nginx.helpers.installer.Installer.ensure_dirs", return_value=True
     ), patch("src.apps.nginx.helpers.compiler.Compiler.compile", return_value=False):
-        assert NginxManager.setup_and_reload() is False
+        assert await get_nginx_manager().start() is False
 
 
-def test_setup_and_reload_fails_on_deployer() -> None:
+@pytest.mark.asyncio
+async def test_start_fails_on_deployer() -> None:
     with patch.object(NginxManager, "get_config_hash", return_value="new_hash"), patch(
         "src.apps.nginx.manager.exists", return_value=False
     ), patch("src.apps.nginx.helpers.installer.Installer.ensure_installed", return_value=True), patch(
@@ -111,10 +118,11 @@ def test_setup_and_reload_fails_on_deployer() -> None:
     ), patch("src.apps.nginx.helpers.compiler.Compiler.compile", return_value=True), patch(
         "src.apps.nginx.helpers.deployer.Deployer.deploy", return_value=False
     ):
-        assert NginxManager.setup_and_reload() is False
+        assert await get_nginx_manager().start() is False
 
 
-def test_setup_and_reload_fails_on_service() -> None:
+@pytest.mark.asyncio
+async def test_start_fails_on_service() -> None:
     with patch.object(NginxManager, "get_config_hash", return_value="new_hash"), patch(
         "src.apps.nginx.manager.exists", return_value=False
     ), patch("src.apps.nginx.helpers.installer.Installer.ensure_installed", return_value=True), patch(
@@ -122,7 +130,7 @@ def test_setup_and_reload_fails_on_service() -> None:
     ), patch("src.apps.nginx.helpers.compiler.Compiler.compile", return_value=True), patch(
         "src.apps.nginx.helpers.deployer.Deployer.deploy", return_value=True
     ), patch("src.apps.nginx.helpers.service.Service.test_and_reload", return_value=False):
-        assert NginxManager.setup_and_reload() is False
+        assert await get_nginx_manager().start() is False
 
 
 def test_reload_delegation() -> None:

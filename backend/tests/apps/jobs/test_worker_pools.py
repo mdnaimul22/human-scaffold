@@ -144,4 +144,4 @@ async def test_job_manager_exposes_pool_stats_and_isolates_submission(monkeypatc
         with pytest.raises(AppError) as err_info:
             await jm.submit("j_ml_blocked", "infer", "127.0.0.1", workload_type="ml")
         assert err_info.value.status_code == 503
-        await jm.shutdown()
+        await jm.stop()
