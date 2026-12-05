@@ -1,9 +1,15 @@
 from __future__ import annotations
-from src.config import Settings, ensure_dir, exists, get_abs_path, get_rel_path, setup_logger
+from src.config import ensure_dir, exists, get_abs_path, get_rel_path, setup_logger
 from src.apps.git.providers import run_git
 from src.apps.git.schema import ForwardRule, UpstreamEntry
 
-logger = setup_logger(Settings.LOG_DIR / "git.log", name="apps.git.helpers.upstream")
+logger = setup_logger(
+    boss_name="apps.git.main.txt",
+    his_name="apps.git.upstream.txt",
+    telemetry=False,
+    limit=3000,
+    threshold=3500,
+)
 
 
 class UpstreamResolver:

@@ -6,10 +6,16 @@ import threading
 import time
 from collections import deque
 from typing import Callable, Optional
-from src.config import Settings, setup_logger
+from src.config import setup_logger
 from src.helpers import ExternalServiceError
 
-logger = setup_logger(Settings.LOG_DIR / "tunnel.log", name="apps.tunnel.process")
+logger = setup_logger(
+    boss_name="apps.tunnel.main.txt",
+    his_name="apps.tunnel.process.txt",
+    telemetry=False,
+    limit=3000,
+    threshold=3500,
+)
 
 LineCallback = Callable[[str], None]
 

@@ -18,7 +18,12 @@ from src.db import (
 )
 from src.helpers import AuthenticationError, ValidationError, get_now_utc
 
-logger = setup_logger(Settings.LOG_DIR / "auth.log", name="apps.auth.manager")
+logger = setup_logger(
+    boss_name="apps.auth.main.txt",
+    his_name="apps.auth.manager.txt",
+    telemetry=True,
+    backup_count=5,
+)
 _REFRESH_TTL_DAYS = 30
 
 def _ensure_utc(dt: datetime | None) -> datetime | None:

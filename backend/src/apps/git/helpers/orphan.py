@@ -1,8 +1,14 @@
 from __future__ import annotations
-from src.config import Settings, get_rel_path, setup_logger
+from src.config import get_rel_path, setup_logger
 from src.apps.git.schema import ForwardRule, MemoryEntry, UpstreamEntry
 
-logger = setup_logger(Settings.LOG_DIR / "git.log", name="apps.git.helpers.orphan")
+logger = setup_logger(
+    boss_name="apps.git.main.txt",
+    his_name="apps.git.orphan.txt",
+    telemetry=False,
+    limit=3000,
+    threshold=3500,
+)
 
 
 class OrphanEngine:

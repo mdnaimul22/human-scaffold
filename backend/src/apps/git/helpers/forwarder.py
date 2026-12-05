@@ -7,7 +7,7 @@ import shutil
 import uuid
 from pydantic import ValidationError as PydanticValidationError
 from src.config import (
-    Settings, delete, ensure_dir, exists, get_abs_path, get_mtime,
+    delete, ensure_dir, exists, get_abs_path, get_mtime,
     get_rel_path, get_size, is_dir, is_file, is_subpath, read_json,
     setup_logger, write_json,
 )
@@ -18,7 +18,13 @@ from src.apps.git.schema import (
 )
 from .orphan import OrphanEngine
 
-logger = setup_logger(Settings.LOG_DIR / "git.log", name="apps.git.helpers.forwarder")
+logger = setup_logger(
+    boss_name="apps.git.main.txt",
+    his_name="apps.git.forwarder.txt",
+    telemetry=False,
+    limit=3000,
+    threshold=3500,
+)
 
 
 def load_memory(rel: str) -> list[MemoryEntry]:

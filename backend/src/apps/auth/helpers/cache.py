@@ -2,9 +2,14 @@ from __future__ import annotations
 import time
 from pydantic import BaseModel, ConfigDict, ValidationError as PydanticValidationError
 from src.apps.redis import get_redis_manager
-from src.config import Settings, setup_logger
+from src.config import setup_logger
 
-logger = setup_logger(Settings.LOG_DIR / "auth.log", name="apps.auth.cache")
+logger = setup_logger(
+    boss_name="apps.auth.main.txt",
+    his_name="apps.auth.cache.txt",
+    telemetry=True,
+    backup_count=5,
+)
 _USER_CACHE_TTL_SEC = 120
 _JTI_OK_TTL_SEC = 60
 

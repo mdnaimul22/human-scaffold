@@ -11,7 +11,13 @@ from src.config import Settings, delete, ensure_dir, get_abs_path, is_file, setu
 from src.helpers import ExternalServiceError
 from ..schema import TunnelEventType
 
-logger = setup_logger(Settings.LOG_DIR / "tunnel.log", name="apps.tunnel.installer")
+logger = setup_logger(
+    boss_name="apps.tunnel.main.txt",
+    his_name="apps.tunnel.installer.txt",
+    telemetry=False,
+    limit=3000,
+    threshold=3500,
+)
 
 NotifyCallback = Callable[[TunnelEventType, str, Optional[str]], None]
 

@@ -14,7 +14,13 @@ from src.apps.git.schema import (
     ProjectCreate, ProjectDetail, ProjectMeta, ProjectUpdate, SyncResult,
 )
 
-logger = setup_logger(Settings.LOG_DIR / "git.log", name="apps.git.manager")
+logger = setup_logger(
+    boss_name="apps.git.main.txt",
+    his_name="apps.git.manager.txt",
+    telemetry=False,
+    limit=3000,
+    threshold=3500,
+)
 SyncCallback = Callable[[SyncResult], None]
 
 

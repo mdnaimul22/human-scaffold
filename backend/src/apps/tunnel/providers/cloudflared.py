@@ -7,7 +7,13 @@ from ..helpers import CliTunnelProcess, NotifyCallback, TunnelInstaller, normali
 from ..schema import TunnelEventType, TunnelProvider
 from .base import BaseTunnelProvider
 
-logger = setup_logger(Settings.LOG_DIR / "tunnel.log", name="apps.tunnel.cloudflared")
+logger = setup_logger(
+    boss_name="apps.tunnel.main.txt",
+    his_name="apps.tunnel.cloudflared.txt",
+    telemetry=False,
+    limit=3000,
+    threshold=3500,
+)
 
 _TRYCLOUDFLARE_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
 _NAMED_READY_RE = re.compile(r"Registered tunnel connection", re.IGNORECASE)

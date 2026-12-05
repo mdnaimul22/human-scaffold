@@ -9,7 +9,13 @@ from src.apps.git.schema import (
     UpstreamConfigFile, UpstreamEntry,
 )
 
-logger = setup_logger(Settings.LOG_DIR / "git.log", name="apps.git.helpers.watcher")
+logger = setup_logger(
+    boss_name="apps.git.main.txt",
+    his_name="apps.git.watcher.txt",
+    telemetry=False,
+    limit=3000,
+    threshold=3500,
+)
 M = TypeVar("M", bound=BaseModel)
 
 

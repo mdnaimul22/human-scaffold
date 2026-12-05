@@ -1,10 +1,16 @@
 from __future__ import annotations
-from src.config import Settings, setup_logger
+from src.config import setup_logger
 from src.apps.git.providers import get_status, run_git
 from src.apps.git.schema import CommitMessages, ForwardRule, UpstreamEntry
 from .classifier import ChangeClassifier
 
-logger = setup_logger(Settings.LOG_DIR / "git.log", name="apps.git.helpers.commit")
+logger = setup_logger(
+    boss_name="apps.git.main.txt",
+    his_name="apps.git.commit.txt",
+    telemetry=False,
+    limit=3000,
+    threshold=3500,
+)
 
 
 class CommitEngine:

@@ -15,7 +15,13 @@ from src.apps.git.schema import (
     UpstreamEntry, generate_hash_id,
 )
 
-logger = setup_logger(Settings.LOG_DIR / "git.log", name="apps.git.helpers.project")
+logger = setup_logger(
+    boss_name="apps.git.main.txt",
+    his_name="apps.git.project.txt",
+    telemetry=False,
+    limit=3000,
+    threshold=3500,
+)
 M = TypeVar("M", bound=BaseModel)
 
 

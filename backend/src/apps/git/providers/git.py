@@ -4,7 +4,13 @@ import time
 from src.config import Settings, delete, exists, get_mtime, setup_logger
 from src.apps.git.schema import GitCommandResult
 
-logger = setup_logger(Settings.LOG_DIR / "git.log", name="apps.git.providers.git")
+logger = setup_logger(
+    boss_name="apps.git.main.txt",
+    his_name="apps.git.git.txt",
+    telemetry=False,
+    limit=3000,
+    threshold=3500,
+)
 _STALE_LOCK_SECONDS = 5.0
 
 

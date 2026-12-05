@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import threading
 from typing import Optional
-from src.config import Settings, setup_logger
+from src.config import setup_logger
 from .helpers import (
     Auditor,
     CertificateBundle,
@@ -10,7 +10,13 @@ from .helpers import (
     SslAuditReport,
 )
 
-logger = setup_logger(Settings.LOG_DIR / "certbot.log", name="apps.certbot.manager")
+logger = setup_logger(
+    boss_name="apps.certbot.main.txt",
+    his_name="apps.certbot.manager.txt",
+    telemetry=False,
+    limit=3000,
+    threshold=3500,
+)
 
 
 class CertbotManager:

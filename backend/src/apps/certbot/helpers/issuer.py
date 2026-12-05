@@ -8,7 +8,13 @@ from src.helpers import ValidationError
 from .auditor import Auditor
 from src.apps.certbot.schema.model import CertificateBundle
 
-logger = setup_logger(Settings.LOG_DIR / "certbot.log", name="apps.certbot.issuer")
+logger = setup_logger(
+    boss_name="apps.certbot.main.txt",
+    his_name="apps.certbot.issuer.txt",
+    telemetry=False,
+    limit=3000,
+    threshold=3500,
+)
 _DOMAIN_REGEX = re.compile(r"^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$|^localhost$")
 
 

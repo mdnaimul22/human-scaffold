@@ -18,7 +18,13 @@ from .schema import (
     normalize_provider,
 )
 
-logger = setup_logger(Settings.LOG_DIR / "tunnel.log", name="apps.tunnel.manager")
+logger = setup_logger(
+    boss_name="apps.tunnel.main.txt",
+    his_name="apps.tunnel.manager.txt",
+    telemetry=False,
+    limit=3000,
+    threshold=3500,
+)
 
 STATE_FILE = "data/apps/tunnel/state.json"
 _RECONFIG_KEYS: frozenset[str] = frozenset({

@@ -15,7 +15,13 @@ from ..helpers import CliTunnelProcess, NotifyCallback, TunnelInstaller, normali
 from ..schema import TunnelEventType, TunnelProvider
 from .base import BaseTunnelProvider
 
-logger = setup_logger(Settings.LOG_DIR / "tunnel.log", name="apps.tunnel.tailscale")
+logger = setup_logger(
+    boss_name="apps.tunnel.main.txt",
+    his_name="apps.tunnel.tailscale.txt",
+    telemetry=False,
+    limit=3000,
+    threshold=3500,
+)
 
 _TS_URL_RE = re.compile(r"https://[a-zA-Z0-9.-]+\.ts\.net[^\s\"']*")
 _TS_LOGIN_RE = re.compile(r"https://login\.tailscale\.com/[^\s\"']+")
