@@ -36,6 +36,25 @@
         "background_pull": false
     },
     {
+        "name": "app-dbx",
+        "image": "t8y2/dbx:latest",
+        "port": 4224,
+        "host_port": 4224,
+        "bind_ip": "127.0.0.1",
+        "network_mode": "internal_network",
+        "restart_policy": "unless-stopped",
+        "stop_grace_period": 90,
+        "environment": {
+            "DBX_BACKUP_ROOT": "/app/backups"
+        },
+        "volumes": {
+            "app-dbx-data": "/app/data",
+            "app-dbx-backups": "/app/backups"
+        },
+        "enabled": true,
+        "background_pull": false
+    },
+    {
         "name": "app-pg-aux",
         "image": "postgres:16-alpine",
         "port": 5432,

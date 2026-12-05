@@ -39,6 +39,8 @@ class ContainerEngine:
     def _wait_for_port(self, port: int, host: str, max_retries: int) -> bool:
         for _ in range(max_retries):
             if self.is_port_open(port, host):
+                # Allow Kiri's host port-forwarder / in-container daemon to finish binding after initial TCP accept.
+                self._sleep_interval(0.5)
                 return True
             self._sleep_interval(self._poll_interval_sec)
         return False
@@ -158,7 +160,6 @@ class ContainerEngine:
             return self.get_state(spec.name).is_running
 
         if self._wait_for_port(h_port, self.probe_host(spec.bind_ip), max_retries):
-            self._sleep_interval(0.5)
             logger.info(f"Container '{spec.name}' is verified healthy on port {h_port}.")
             return True
 

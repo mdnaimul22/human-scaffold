@@ -2,15 +2,16 @@ from __future__ import annotations
 import socket
 import subprocess
 import threading
+import urllib.request
 import uuid
 from unittest.mock import MagicMock, patch
 import pytest
 from pydantic import ValidationError
 from src.apps.docker.helpers.container import ContainerEngine
 from src.apps.docker.helpers.image import ImagePuller
-from src.apps.docker.schema.model import Container
+from src.apps.docker.schema.model import CONTAINER_SPECS, Container
 from src.apps.docker.manager import DockerManager
-from src.config import Settings, delete, parse_env_dict, read_text, write_text
+from src.config import Settings, delete, parse_env_dict, read_json, read_text, write_text
 from src.config.apps.docker import DockerSettings
 
 
@@ -266,3 +267,53 @@ def test_live_kiri_custom_network_and_host_gateway() -> None:
         srv.close()
         engine.remove("hs-cap-redis")
         subprocess.run(["docker", "network", "rm", "hs-cap-net"], capture_output=True)
+
+
+def test_dbx_manifest_template_contract() -> None:
+    specs = CONTAINER_SPECS.validate_python(read_json("data/apps/docker/containers.json.example"))
+    dbx = next((s for s in specs if s.name == "app-dbx"), None)
+    assert dbx is not None
+    assert dbx.image == "t8y2/dbx:latest"
+    assert dbx.port == 4224
+    assert dbx.host_port == 4224
+    assert dbx.bind_ip == "127.0.0.1"
+    assert dbx.network_mode == "internal_network"
+    assert dbx.stop_grace_period == 90
+    assert dbx.enabled is True
+    assert dbx.background_pull is False
+    assert dbx.environment.get("DBX_BACKUP_ROOT") == "/app/backups"
+    assert dbx.volumes == {"app-dbx-data": "/app/data", "app-dbx-backups": "/app/backups"}
+
+
+def test_live_dbx_container_and_internal_network_connectivity() -> None:
+    if not ImagePuller().is_available("t8y2/dbx:latest"):
+        pytest.skip("t8y2/dbx:latest not cached locally")
+    DockerManager.reset_instance()
+    mgr = DockerManager()
+    if mgr.get_spec("app-dbx") is None:
+        pytest.skip("app-dbx not enabled in runtime containers config")
+
+    results = mgr.ensure_all()
+    assert results.get("app-postgres") is True
+    assert results.get("app-redis") is True
+    assert results.get("app-dbx") is True
+
+    assert mgr.stop_container("app-dbx") is True
+    assert mgr.ensure_running("app-dbx") is True
+    with urllib.request.urlopen("http://127.0.0.1:4224/", timeout=5) as resp:
+        assert resp.status == 200
+
+    dns = subprocess.run(
+        ["docker", "exec", "app-dbx", "getent", "hosts", "app-postgres", "app-redis", "host.docker.internal"],
+        capture_output=True, text=True, timeout=10,
+    )
+    assert dns.returncode == 0
+    assert "app-postgres" in dns.stdout
+    assert "app-redis" in dns.stdout
+    assert "host.docker.internal" in dns.stdout
+
+    db_file = subprocess.run(
+        ["docker", "exec", "app-dbx", "test", "-f", "/app/data/dbx.db"],
+        capture_output=True, text=True, timeout=10,
+    )
+    assert db_file.returncode == 0
