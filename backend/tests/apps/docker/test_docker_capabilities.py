@@ -5,11 +5,13 @@ import threading
 import uuid
 from unittest.mock import MagicMock, patch
 import pytest
+from pydantic import ValidationError
 from src.apps.docker.helpers.container import ContainerEngine
 from src.apps.docker.helpers.image import ImagePuller
 from src.apps.docker.helpers.schema import ContainerSpec
 from src.apps.docker.manager import DockerManager
 from src.config import Settings, delete, parse_env_dict, read_text, write_text
+from src.config.apps.docker import DockerSettings
 
 
 def test_docker_settings_and_example_template_parity() -> None:
@@ -17,8 +19,6 @@ def test_docker_settings_and_example_template_parity() -> None:
     expected_keys = {
         "CONFIG_FILE",
         "AUTO_INSTALL",
-        "NETWORK",
-        "BIND_IP",
         "EXTRA_HOSTS",
         "STOP_ON_SHUTDOWN",
         "STOP_TIMEOUT_SEC",
@@ -28,6 +28,8 @@ def test_docker_settings_and_example_template_parity() -> None:
         "POSTGRES_DB",
     }
     assert expected_keys.issubset(parsed.keys())
+    assert "NETWORK" not in parsed and "NETWORK" not in DockerSettings.model_fields
+    assert "BIND_IP" not in parsed and "BIND_IP" not in DockerSettings.model_fields
     for key in expected_keys:
         assert hasattr(Settings, key)
     lines = read_text("env/.docker.example").splitlines()
@@ -37,7 +39,7 @@ def test_docker_settings_and_example_template_parity() -> None:
             assert idx > 0 and lines[idx - 1].strip().startswith("#")
 
 
-def test_docker_manager_applies_docker_settings_defaults_and_settings_interpolation(
+def test_docker_manager_per_container_network_extra_hosts_and_settings_interpolation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     tag = uuid.uuid4().hex[:8]
@@ -51,9 +53,18 @@ def test_docker_manager_applies_docker_settings_defaults_and_settings_interpolat
                 "image": "postgres:16-alpine",
                 "port": 5432,
                 "host_port": "${CUSTOM_PG_PORT}",
+                "bind_ip": "0.0.0.0",
+                "network_mode": "custom-bridge",
                 "environment": {
                     "POSTGRES_USER": "${CUSTOM_PG_USER}"
                 },
+                "enabled": true
+            },
+            {
+                "name": "app-host-worker",
+                "image": "alpine:latest",
+                "bind_ip": "0.0.0.0",
+                "network_mode": "host",
                 "enabled": true
             },
             {
@@ -67,8 +78,6 @@ def test_docker_manager_applies_docker_settings_defaults_and_settings_interpolat
         ]
         """,
     )
-    monkeypatch.setattr(Settings, "NETWORK", "custom-bridge")
-    monkeypatch.setattr(Settings, "BIND_IP", "0.0.0.0")
     monkeypatch.setattr(Settings, "EXTRA_HOSTS", "host.docker.internal:host-gateway")
     monkeypatch.setattr(Settings, "CUSTOM_PG_PORT", "5438", raising=False)
     monkeypatch.setattr(Settings, "CUSTOM_PG_USER", "worker_user", raising=False)
@@ -84,13 +93,20 @@ def test_docker_manager_applies_docker_settings_defaults_and_settings_interpolat
         assert pg.bind_ip == "0.0.0.0"
         assert pg.extra_hosts == ["host.docker.internal:host-gateway"]
         assert pg.environment["POSTGRES_USER"] == "worker_user"
+
+        hw = mgr.get_spec("app-host-worker")
+        assert hw is not None
+        assert hw.network_mode == "host"
+        assert hw.bind_ip == "0.0.0.0"
+        assert hw.extra_hosts == []
+
         assert mgr.get_spec("app-disabled") is None
     finally:
         DockerManager.reset_instance()
         delete(cfg_path)
 
 
-def test_docker_manager_crashes_when_required_setting_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_docker_manager_crashes_when_required_setting_or_network_missing(monkeypatch: pytest.MonkeyPatch) -> None:
     tag = uuid.uuid4().hex[:8]
     cfg_path = f"tmp/docker_cfg_{tag}.json"
     write_text(
@@ -100,6 +116,8 @@ def test_docker_manager_crashes_when_required_setting_missing(monkeypatch: pytes
             {
                 "name": "app-missing",
                 "image": "alpine:latest",
+                "bind_ip": "127.0.0.1",
+                "network_mode": "app-net",
                 "environment": {"TOKEN": "${REQUIRED_MISSING_VAR}"},
                 "enabled": true
             }
@@ -110,6 +128,11 @@ def test_docker_manager_crashes_when_required_setting_missing(monkeypatch: pytes
     DockerManager.reset_instance()
     try:
         with pytest.raises(ValueError, match="REQUIRED_MISSING_VAR"):
+            DockerManager(config_path=cfg_path)
+
+        write_text(cfg_path, '[{"name": "app-no-net", "image": "alpine:latest", "enabled": true}]')
+        DockerManager.reset_instance()
+        with pytest.raises(ValidationError):
             DockerManager(config_path=cfg_path)
     finally:
         DockerManager.reset_instance()
@@ -123,8 +146,8 @@ def test_stop_container_and_shutdown_honor_docker_settings(monkeypatch: pytest.M
         cfg_path,
         """
         [
-            {"name": "c-default", "image": "alpine:latest", "enabled": true},
-            {"name": "c-grace", "image": "alpine:latest", "stop_grace_period": 90, "enabled": true}
+            {"name": "c-default", "image": "alpine:latest", "bind_ip": "127.0.0.1", "network_mode": "app-net", "enabled": true},
+            {"name": "c-grace", "image": "alpine:latest", "bind_ip": "127.0.0.1", "network_mode": "app-net", "stop_grace_period": 90, "enabled": true}
         ]
         """,
     )

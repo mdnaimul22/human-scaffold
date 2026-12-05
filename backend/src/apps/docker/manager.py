@@ -52,14 +52,9 @@ def _is_entry_enabled(raw_entry: dict[str, Any]) -> bool:
     return bool(raw_enabled)
 
 
-def _apply_docker_defaults(entry: dict[str, Any]) -> dict[str, Any]:
-    out = dict(entry)
-    if "network_mode" not in out:
-        out["network_mode"] = Settings.NETWORK
-    if "bind_ip" not in out:
-        out["bind_ip"] = Settings.BIND_IP
-    resolved = _interpolate_value(out)
-    if "extra_hosts" not in resolved and resolved["network_mode"] not in ("host", "none"):
+def _resolve_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    resolved = _interpolate_value(entry)
+    if "extra_hosts" not in resolved and resolved.get("network_mode") not in ("host", "none"):
         raw_hosts = Settings.EXTRA_HOSTS.strip()
         if raw_hosts:
             resolved["extra_hosts"] = [h.strip() for h in raw_hosts.split(",") if h.strip()]
@@ -115,7 +110,7 @@ class DockerManager:
                     raise ValueError(f"Invalid container spec entry in '{self._config_path}': expected object")
                 if not _is_entry_enabled(raw_entry):
                     continue
-                resolved = _apply_docker_defaults(raw_entry)
+                resolved = _resolve_entry(raw_entry)
                 spec = CONTAINER_SPEC_ADAPTER.validate_python(resolved)
                 if spec.enabled:
                     loaded[spec.name] = spec

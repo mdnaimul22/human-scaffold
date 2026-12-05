@@ -21,7 +21,7 @@ def test_reload_specs_missing_file() -> None:
 
 def test_reload_specs_valid() -> None:
     sample_data = [
-        {"name": "c1", "image": "img1", "port": 8000, "enabled": True},
+        {"name": "c1", "image": "img1", "port": 8000, "bind_ip": "127.0.0.1", "network_mode": "app-net", "enabled": True},
         {"name": "c2", "image": "img2", "port": 9000, "enabled": False},
     ]
     with patch("src.apps.docker.manager.exists", return_value=True), patch(
