@@ -3,7 +3,7 @@ from __future__ import annotations
 from cryptography import x509
 from src.config import Settings, setup_logger, sys_is_file, sys_read_bytes
 from src.helpers import ValidationError, get_now_iso, get_now_utc
-from .schema import CertificateBundle, SslAuditReport
+from src.apps.certbot.schema.model import CertificateBundle, SslAuditReport
 
 logger = setup_logger(Settings.LOG_DIR / "certbot.log", name="apps.certbot.auditor")
 

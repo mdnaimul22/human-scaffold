@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from src.helpers import ValidationError
 from src.apps.certbot.helpers.issuer import Issuer
-from src.apps.certbot.helpers.schema import CertificateBundle
+from src.apps.certbot.schema.model import CertificateBundle
 
 
 def test_issue_empty_domain() -> None:

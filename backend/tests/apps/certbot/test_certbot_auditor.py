@@ -9,7 +9,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 from src.helpers import ValidationError
 from src.apps.certbot.helpers.auditor import Auditor
-from src.apps.certbot.helpers.schema import CertificateBundle, SslAuditReport
+from src.apps.certbot.schema.model import CertificateBundle, SslAuditReport
 
 
 def _create_test_pki(target_dir: str, days_valid: int) -> None:

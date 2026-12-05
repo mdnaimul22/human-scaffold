@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 from src.apps.certbot.manager import CertbotManager, get_certbot_manager
-from src.apps.certbot.helpers.schema import CertificateBundle, SslAuditReport
+from src.apps.certbot.schema.model import CertificateBundle, SslAuditReport
 
 
 def test_manager_singleton() -> None:

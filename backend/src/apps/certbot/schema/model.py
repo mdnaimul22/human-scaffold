@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from typing import Optional
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class CertificateBundle(BaseModel):
@@ -26,7 +26,3 @@ class SslAuditReport(BaseModel):
     requires_action: bool = False
     action_domains: list[str] = Field(default_factory=list)
     audited_at: str = ""
-
-
-CERTIFICATE_BUNDLE_ADAPTER: TypeAdapter[CertificateBundle] = TypeAdapter(CertificateBundle)
-SSL_AUDIT_REPORT_ADAPTER: TypeAdapter[SslAuditReport] = TypeAdapter(SslAuditReport)

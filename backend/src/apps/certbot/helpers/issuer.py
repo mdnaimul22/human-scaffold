@@ -6,7 +6,7 @@ from typing import Optional
 from src.config import Settings, ensure_dir, setup_logger
 from src.helpers import ValidationError
 from .auditor import Auditor
-from .schema import CertificateBundle
+from src.apps.certbot.schema.model import CertificateBundle
 
 logger = setup_logger(Settings.LOG_DIR / "certbot.log", name="apps.certbot.issuer")
 _DOMAIN_REGEX = re.compile(r"^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$|^localhost$")
