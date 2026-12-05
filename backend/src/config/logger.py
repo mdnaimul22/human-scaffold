@@ -47,98 +47,121 @@ request_id_ctx: ContextVar[str] = ContextVar("request_id", default="-")
 telemetry_ctx: ContextVar[dict[str, Any]] = ContextVar("telemetry_ctx", default={})
 
 
-def _path_rules() -> tuple[tuple[re.Pattern[str], str], ...]:
-    prefix_guard = r"(?<![A-Za-z0-9_.\-])"
-    boundary = r"(?=$|[/\\\s\"',;:)\]}])"
-    raw_entries: list[tuple[str, str]] = []
-    seen: set[str] = set()
+class LogSanitizer:
+    def __init__(self) -> None:
+        self._rules = self._compile_rules()
 
-    for candidate in (PROJECT_ROOT, PROJECT_ROOT.resolve()):
-        text = str(candidate).rstrip("/\\")
-        if text and text != "/" and text not in seen:
-            seen.add(text)
-            raw_entries.append((text, "<PROJECT_ROOT>"))
+    @staticmethod
+    def _compile_rules() -> tuple[tuple[re.Pattern[str], str], ...]:
+        prefix_guard = r"(?<![A-Za-z0-9_.\-])"
+        boundary = r"(?=$|[/\\\s\"',;:)\]}])"
+        raw_entries: list[tuple[str, str]] = []
+        seen: set[str] = set()
 
-    try:
-        home_path = Path.home()
-        home_candidates = [home_path, home_path.resolve()]
-    except RuntimeError:
-        home_candidates = []
+        for candidate in (PROJECT_ROOT, PROJECT_ROOT.resolve()):
+            text = str(candidate).rstrip("/\\")
+            if text and text != "/" and text not in seen:
+                seen.add(text)
+                raw_entries.append((text, "<PROJECT_ROOT>"))
 
-    for candidate in home_candidates:
-        text = str(candidate).rstrip("/\\")
-        if text and text != "/" and text not in seen:
-            seen.add(text)
-            raw_entries.append((text, "<HOME>"))
-
-    raw_entries.sort(key=lambda item: len(item[0]), reverse=True)
-    rules: list[tuple[re.Pattern[str], str]] = [
-        (re.compile(rf"{prefix_guard}{re.escape(path_str)}{boundary}"), token)
-        for path_str, token in raw_entries
-    ]
-    user_segment = r"[^/\s\"'\\,:;)\]}]+"
-    rules.append((re.compile(rf"{prefix_guard}/(?:home|Users)/{user_segment}{boundary}"), "<HOME>"))
-    return tuple(rules)
-
-
-_PATH_RULES: tuple[tuple[re.Pattern[str], str], ...] = _path_rules()
-
-
-def sanitize_log_text(text: str) -> str:
-    if "/" not in text and "\\" not in text:
-        return text
-    result = text
-    for pattern, replacement in _PATH_RULES:
-        result = pattern.sub(replacement, result)
-    return result
-
-
-def _safe_str(val: Any) -> str:
-    try:
-        return str(val)
-    except Exception:
         try:
-            return repr(val)
-        except Exception:
-            return f"<{type(val).__name__} at {hex(id(val))}>"
+            home_path = Path.home()
+            home_candidates = [home_path, home_path.resolve()]
+        except RuntimeError:
+            home_candidates = []
 
+        for candidate in home_candidates:
+            text = str(candidate).rstrip("/\\")
+            if text and text != "/" and text not in seen:
+                seen.add(text)
+                raw_entries.append((text, "<HOME>"))
 
-def _sanitize_key(key: Any) -> str:
-    match key:
-        case str():
-            return sanitize_log_text(key)
-        case _:
-            return sanitize_log_text(_safe_str(key))
+        raw_entries.sort(key=lambda item: len(item[0]), reverse=True)
+        rules: list[tuple[re.Pattern[str], str]] = [
+            (re.compile(rf"{prefix_guard}{re.escape(path_str)}{boundary}"), token)
+            for path_str, token in raw_entries
+        ]
+        user_segment = r"[^/\s\"'\\,:;)\]}]+"
+        rules.append((re.compile(rf"{prefix_guard}/(?:home|Users)/{user_segment}{boundary}"), "<HOME>"))
+        return tuple(rules)
 
+    def text(self, raw: str) -> str:
+        if "/" not in raw and "\\" not in raw:
+            return raw
+        result = raw
+        for pattern, replacement in self._rules:
+            result = pattern.sub(replacement, result)
+        return result
 
-def _sanitize_value(val: Any) -> Any:
-    match val:
-        case str():
-            return sanitize_log_text(val)
-        case Path():
-            return sanitize_log_text(str(val))
-        case dict():
-            return {_sanitize_key(k): _sanitize_value(v) for k, v in val.items()}
-        case list() | tuple() | set() | frozenset():
-            return [_sanitize_value(item) for item in val]
-        case _:
-            return val
-
-
-def _safe_default(val: Any) -> Any:
-    if isinstance(val, Path):
-        return sanitize_log_text(str(val))
-    if hasattr(val, "isoformat"):
+    def safe_str(self, val: Any) -> str:
         try:
-            return val.isoformat()
+            return str(val)
         except Exception:
-            return sanitize_log_text(_safe_str(val))
-    if hasattr(val, "value"):
-        raw_val = val.value
-        return sanitize_log_text(raw_val) if isinstance(raw_val, str) else raw_val
-    if isinstance(val, (set, frozenset)):
-        return [_sanitize_value(item) for item in val]
-    return sanitize_log_text(_safe_str(val))
+            try:
+                return repr(val)
+            except Exception:
+                return f"<{type(val).__name__} at {hex(id(val))}>"
+
+    def key(self, raw_key: Any) -> str:
+        match raw_key:
+            case str():
+                return self.text(raw_key)
+            case _:
+                return self.text(self.safe_str(raw_key))
+
+    def value(self, val: Any) -> Any:
+        match val:
+            case str():
+                return self.text(val)
+            case Path():
+                return self.text(str(val))
+            case dict():
+                return {self.key(k): self.value(v) for k, v in val.items()}
+            case list() | tuple() | set() | frozenset():
+                return [self.value(item) for item in val]
+            case _:
+                return val
+
+    def json_default(self, val: Any) -> Any:
+        match val:
+            case Path():
+                return self.text(str(val))
+            case set() | frozenset():
+                return [self.value(item) for item in val]
+            case _:
+                if hasattr(val, "isoformat"):
+                    try:
+                        return val.isoformat()
+                    except Exception:
+                        return self.text(self.safe_str(val))
+                if hasattr(val, "value"):
+                    raw_val = val.value
+                    match raw_val:
+                        case str():
+                            return self.text(raw_val)
+                        case _:
+                            return raw_val
+                return self.text(self.safe_str(val))
+
+    def store(self, target: dict[str, Any], raw_key: Any, val: Any) -> None:
+        safe_k = self.key(raw_key)
+        try:
+            json.dumps(val, default=self.json_default)
+            target[safe_k] = self.value(val)
+        except (TypeError, OverflowError, ValueError):
+            target[safe_k] = self.text(self.safe_str(val))
+
+    def __call__(self, raw: Any) -> Any:
+        match raw:
+            case str():
+                return self.text(raw)
+            case Path():
+                return self.text(str(raw))
+            case _:
+                return self.value(raw)
+
+
+sanitize_log = LogSanitizer()
 
 
 @contextmanager
@@ -189,7 +212,7 @@ class IdFilter(logging.Filter):
 
 class Sanitizing(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
-        return sanitize_log_text(super().format(record))
+        return sanitize_log.text(super().format(record))
 
 
 class Colored(Sanitizing):
@@ -214,23 +237,15 @@ class Colored(Sanitizing):
 
 
 class JsonFormatter(logging.Formatter):
-    def _store(self, target: dict[str, Any], key: Any, val: Any) -> None:
-        safe_k = _sanitize_key(key)
-        try:
-            json.dumps(val, default=_safe_default)
-            target[safe_k] = _sanitize_value(val)
-        except (TypeError, OverflowError, ValueError):
-            target[safe_k] = sanitize_log_text(_safe_str(val))
-
     def _extract_metadata(self, record: logging.LogRecord) -> dict[str, Any]:
         metadata: dict[str, Any] = {}
         if hasattr(record, "metadata") and isinstance(record.metadata, dict):
             for k, v in record.metadata.items():
-                self._store(metadata, k, v)
+                sanitize_log.store(metadata, k, v)
 
         for key, val in record.__dict__.items():
             if key not in _RECORD_ATTRS and not key.startswith("_"):
-                self._store(metadata, key, val)
+                sanitize_log.store(metadata, key, val)
         return metadata
 
     def format(self, record: logging.LogRecord) -> str:
@@ -238,7 +253,7 @@ class JsonFormatter(logging.Formatter):
             msg = record.getMessage()
         except Exception:
             msg = str(record.msg)
-        safe_msg = sanitize_log_text(msg)
+        safe_msg = sanitize_log.text(msg)
 
         req_id = getattr(record, "request_id", None)
         if req_id == "-":
@@ -276,33 +291,33 @@ class JsonFormatter(logging.Formatter):
         }
 
         try:
-            return json.dumps(payload, ensure_ascii=False, default=_safe_default)
+            return json.dumps(payload, ensure_ascii=False, default=sanitize_log.json_default)
         except (TypeError, OverflowError, ValueError) as dump_err:
             fallback_payload = {
                 "timestamp": payload["timestamp"],
                 "epoch": record.created,
                 "level": record.levelname,
                 "logger": record.name,
-                "message": sanitize_log_text(_safe_str(safe_msg)),
-                "request_id": _safe_str(req_id) if req_id else None,
-                "job_id": _safe_str(job_id) if job_id else None,
-                "user_id": _safe_str(getattr(record, "user_id", None)) if getattr(record, "user_id", None) else None,
-                "client_ip": _safe_str(getattr(record, "client_ip", None)) if getattr(record, "client_ip", None) else None,
-                "service": _safe_str(getattr(record, "service", None)) if getattr(record, "service", None) else None,
-                "endpoint": _safe_str(getattr(record, "endpoint", None)) if getattr(record, "endpoint", None) else None,
+                "message": sanitize_log.text(sanitize_log.safe_str(safe_msg)),
+                "request_id": sanitize_log.safe_str(req_id) if req_id else None,
+                "job_id": sanitize_log.safe_str(job_id) if job_id else None,
+                "user_id": sanitize_log.safe_str(getattr(record, "user_id", None)) if getattr(record, "user_id", None) else None,
+                "client_ip": sanitize_log.safe_str(getattr(record, "client_ip", None)) if getattr(record, "client_ip", None) else None,
+                "service": sanitize_log.safe_str(getattr(record, "service", None)) if getattr(record, "service", None) else None,
+                "endpoint": sanitize_log.safe_str(getattr(record, "endpoint", None)) if getattr(record, "endpoint", None) else None,
                 "duration_ms": duration_ms,
-                "error": {"type": "SerializationError", "message": sanitize_log_text(_safe_str(dump_err))},
-                "metadata": {"raw_metadata": sanitize_log_text(_safe_str(record.__dict__.get("metadata")))},
+                "error": {"type": "SerializationError", "message": sanitize_log.text(sanitize_log.safe_str(dump_err))},
+                "metadata": {"raw_metadata": sanitize_log.text(sanitize_log.safe_str(record.__dict__.get("metadata")))},
             }
-            return json.dumps(fallback_payload, ensure_ascii=False, default=_safe_str)
+            return json.dumps(fallback_payload, ensure_ascii=False, default=sanitize_log.safe_str)
 
     def _extract_error(self, record: logging.LogRecord) -> dict[str, Any] | None:
         if record.exc_info:
             exc_type, exc_val, exc_tb = record.exc_info
             return {
                 "type": getattr(exc_type, "__name__", "Exception") if exc_type else "Exception",
-                "message": sanitize_log_text(_safe_str(exc_val)),
-                "stack": sanitize_log_text("".join(traceback.format_exception(exc_type, exc_val, exc_tb))) if exc_tb else None,
+                "message": sanitize_log.text(sanitize_log.safe_str(exc_val)),
+                "stack": sanitize_log.text("".join(traceback.format_exception(exc_type, exc_val, exc_tb))) if exc_tb else None,
             }
         if record.levelno >= logging.ERROR:
             try:
@@ -311,7 +326,7 @@ class JsonFormatter(logging.Formatter):
                 msg = str(record.msg)
             return {
                 "type": record.levelname,
-                "message": sanitize_log_text(msg),
+                "message": sanitize_log.text(msg),
                 "stack": None,
             }
         return None

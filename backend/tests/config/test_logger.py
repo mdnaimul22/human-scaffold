@@ -6,7 +6,7 @@ import uuid
 from src.config.paths import PROJECT_ROOT
 from src.config.files import read_text, exists, delete, get_abs_path
 from src.config.logger import (
-    sanitize_log_text,
+    sanitize_log,
     setup_logger,
     shutdown_logger,
     job_context,
@@ -41,7 +41,7 @@ def test_sanitize_log_text_masks_root_and_home() -> None:
     home_str = os.path.expanduser("~")
 
     raw = f"Loaded {root_str}/src/config/logger.py from {home_str}/user_data"
-    sanitized = sanitize_log_text(raw)
+    sanitized = sanitize_log(raw)
     assert "<PROJECT_ROOT>/src/config/logger.py" in sanitized
     assert "<HOME>/user_data" in sanitized
     assert root_str not in sanitized

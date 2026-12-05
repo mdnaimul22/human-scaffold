@@ -10,7 +10,7 @@ from src.config import (
     delete,
     get_abs_path,
     read_text,
-    sanitize_log_text,
+    sanitize_log,
     setup_logger,
 )
 from src.config.logger import Colored
@@ -37,22 +37,22 @@ def test_sanitize_log_text_project_root_and_home() -> None:
     root_str = str(PROJECT_ROOT)
     home_str = os.path.expanduser("~")
 
-    assert sanitize_log_text(f"Loaded {root_str}/data/ffmpeg/bin/ffmpeg") == "Loaded <PROJECT_ROOT>/data/ffmpeg/bin/ffmpeg"
-    assert sanitize_log_text(f"bin={root_str}") == "bin=<PROJECT_ROOT>"
+    assert sanitize_log(f"Loaded {root_str}/data/ffmpeg/bin/ffmpeg") == "Loaded <PROJECT_ROOT>/data/ffmpeg/bin/ffmpeg"
+    assert sanitize_log(f"bin={root_str}") == "bin=<PROJECT_ROOT>"
 
     sibling = f"{root_str}_other/a"
     expected_sibling = sibling.replace(home_str, "<HOME>", 1) if sibling.startswith(home_str) else sibling
-    assert sanitize_log_text(sibling) == expected_sibling
-    assert "<PROJECT_ROOT>_other" not in sanitize_log_text(sibling)
+    assert sanitize_log(sibling) == expected_sibling
+    assert "<PROJECT_ROOT>_other" not in sanitize_log(sibling)
 
-    assert sanitize_log_text(f"{home_str}/miniconda3/bin/yt-dlp") == "<HOME>/miniconda3/bin/yt-dlp"
-    assert sanitize_log_text("/home/otheruser/x") == "<HOME>/x"
-    assert sanitize_log_text("/Users/dev/x") == "<HOME>/x"
+    assert sanitize_log(f"{home_str}/miniconda3/bin/yt-dlp") == "<HOME>/miniconda3/bin/yt-dlp"
+    assert sanitize_log("/home/otheruser/x") == "<HOME>/x"
+    assert sanitize_log("/Users/dev/x") == "<HOME>/x"
 
     url1 = "https://example.com/home/naimul/profile"
     url2 = "http://localhost:8000/home/test"
-    assert sanitize_log_text(url1) == url1
-    assert sanitize_log_text(url2) == url2
+    assert sanitize_log(url1) == url1
+    assert sanitize_log(url2) == url2
 
 
 def test_plain_and_color_formatters_sanitize_message_and_traceback() -> None:
