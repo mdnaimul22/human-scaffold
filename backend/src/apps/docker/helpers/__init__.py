@@ -3,7 +3,6 @@ from .container import ContainerEngine
 from .image import ImagePuller
 from .installer import Installer
 from .schema import (
-    CONTAINER_SPEC_ADAPTER,
     CONTAINER_SPECS_ADAPTER,
     ContainerSpec,
     ContainerState,
@@ -11,12 +10,15 @@ from .schema import (
 )
 
 __all__ = [
+    # schema.py
     "ContainerSpec",
     "ContainerState",
     "ContainerStatus",
     "CONTAINER_SPECS_ADAPTER",
-    "CONTAINER_SPEC_ADAPTER",
+    # installer.py
     "Installer",
+    # image.py
     "ImagePuller",
+    # container.py
     "ContainerEngine",
 ]

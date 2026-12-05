@@ -55,22 +55,30 @@ def test_docker_manager_per_container_network_and_extra_hosts(
                 "host_port": 5438,
                 "bind_ip": "0.0.0.0",
                 "network_mode": "custom-bridge",
+                "restart_policy": "unless-stopped",
                 "environment": {
                     "POSTGRES_USER": "worker_user"
                 },
-                "enabled": true
+                "enabled": true,
+                "background_pull": false
             },
             {
                 "name": "app-host-worker",
                 "image": "alpine:latest",
                 "bind_ip": "0.0.0.0",
                 "network_mode": "host",
-                "enabled": true
+                "restart_policy": "unless-stopped",
+                "enabled": true,
+                "background_pull": false
             },
             {
                 "name": "app-disabled",
                 "image": "alpine:latest",
-                "enabled": false
+                "bind_ip": "127.0.0.1",
+                "network_mode": "bridge",
+                "restart_policy": "unless-stopped",
+                "enabled": false,
+                "background_pull": false
             }
         ]
         """,
@@ -122,8 +130,8 @@ def test_stop_container_and_shutdown_honor_docker_settings(monkeypatch: pytest.M
         cfg_path,
         """
         [
-            {"name": "c-default", "image": "alpine:latest", "bind_ip": "127.0.0.1", "network_mode": "app-net", "enabled": true},
-            {"name": "c-grace", "image": "alpine:latest", "bind_ip": "127.0.0.1", "network_mode": "app-net", "stop_grace_period": 90, "enabled": true}
+            {"name": "c-default", "image": "alpine:latest", "bind_ip": "127.0.0.1", "network_mode": "app-net", "restart_policy": "unless-stopped", "enabled": true, "background_pull": false},
+            {"name": "c-grace", "image": "alpine:latest", "bind_ip": "127.0.0.1", "network_mode": "app-net", "restart_policy": "unless-stopped", "stop_grace_period": 90, "enabled": true, "background_pull": false}
         ]
         """,
     )
@@ -154,9 +162,10 @@ def test_stop_container_and_shutdown_honor_docker_settings(monkeypatch: pytest.M
 
 
 def test_ensure_network_and_launch_fresh_with_extra_hosts_and_wildcard_probe() -> None:
-    assert ContainerEngine.ensure_network("bridge") is True
-    assert ContainerEngine.ensure_network("host") is True
-    assert ContainerEngine.ensure_network("none") is True
+    engine = ContainerEngine()
+    assert engine.ensure_network("bridge") is True
+    assert engine.ensure_network("host") is True
+    assert engine.ensure_network("none") is True
 
     spec = ContainerSpec(
         name="app-net-test",
@@ -165,7 +174,10 @@ def test_ensure_network_and_launch_fresh_with_extra_hosts_and_wildcard_probe() -
         host_port=5432,
         bind_ip="0.0.0.0",
         network_mode="app-net",
+        restart_policy="unless-stopped",
         extra_hosts=["host.docker.internal:host-gateway"],
+        enabled=True,
+        background_pull=False,
     )
     mock_rm = MagicMock(returncode=0)
     mock_net_miss = MagicMock(returncode=1)
@@ -173,14 +185,14 @@ def test_ensure_network_and_launch_fresh_with_extra_hosts_and_wildcard_probe() -
     mock_run = MagicMock(returncode=0)
     checked_hosts: list[tuple[int, str]] = []
 
-    def fake_port_open(port: int, host: str = "127.0.0.1", timeout: float = 0.5) -> bool:
+    def fake_port_open(port: int, host: str) -> bool:
         checked_hosts.append((port, host))
         return True
 
-    with patch("subprocess.run", side_effect=[mock_rm, mock_net_miss, mock_net_create, mock_run]) as mock_sub, patch(
-        "src.apps.docker.helpers.container.is_port_open", side_effect=fake_port_open
-    ), patch("src.apps.docker.helpers.container._sleep_interval"):
-        assert ContainerEngine.launch_fresh(spec) is True
+    with patch("subprocess.run", side_effect=[mock_rm, mock_net_miss, mock_net_create, mock_run]) as mock_sub, patch.object(
+        engine, "is_port_open", side_effect=fake_port_open
+    ), patch.object(engine, "_sleep_interval"):
+        assert engine.launch_fresh(spec) is True
         assert mock_sub.call_args_list[1][0][0] == ["docker", "network", "inspect", "app-net"]
         assert mock_sub.call_args_list[2][0][0] == ["docker", "network", "create", "app-net"]
         run_args = mock_sub.call_args_list[3][0][0]
@@ -191,7 +203,8 @@ def test_ensure_network_and_launch_fresh_with_extra_hosts_and_wildcard_probe() -
 
 
 def test_live_kiri_custom_network_and_host_gateway() -> None:
-    if not ContainerEngine.ensure_network("hs-cap-net"):
+    engine = ContainerEngine()
+    if not engine.ensure_network("hs-cap-net"):
         pytest.skip("Kiri/Docker runtime unavailable")
     if not ImagePuller().is_available("redis:7-alpine"):
         subprocess.run(["docker", "network", "rm", "hs-cap-net"], capture_output=True)
@@ -225,9 +238,11 @@ def test_live_kiri_custom_network_and_host_gateway() -> None:
         network_mode="hs-cap-net",
         extra_hosts=["host.docker.internal:host-gateway"],
         restart_policy="no",
+        enabled=True,
+        background_pull=False,
     )
     try:
-        assert ContainerEngine.launch_fresh(probe_spec) is True
+        assert engine.launch_fresh(probe_spec) is True
         with socket.create_connection(("127.0.0.1", 16389), timeout=2.0) as s:
             s.sendall(b"*1\r\n$4\r\nPING\r\n")
             assert b"PONG" in s.recv(64)
@@ -249,5 +264,5 @@ def test_live_kiri_custom_network_and_host_gateway() -> None:
         stop_srv.set()
         t.join(timeout=2.0)
         srv.close()
-        ContainerEngine.remove("hs-cap-redis")
+        engine.remove("hs-cap-redis")
         subprocess.run(["docker", "network", "rm", "hs-cap-net"], capture_output=True)

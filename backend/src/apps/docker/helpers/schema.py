@@ -42,4 +42,3 @@ class ContainerState(BaseModel):
     details: str = ""
 
 CONTAINER_SPECS_ADAPTER: TypeAdapter[list[ContainerSpec]] = TypeAdapter(list[ContainerSpec])
-CONTAINER_SPEC_ADAPTER: TypeAdapter[ContainerSpec] = TypeAdapter(ContainerSpec)

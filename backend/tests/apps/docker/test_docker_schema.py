@@ -6,7 +6,6 @@ from src.apps.docker.helpers.schema import (
     ContainerState,
     ContainerStatus,
     CONTAINER_SPECS_ADAPTER,
-    CONTAINER_SPEC_ADAPTER,
 )
 
 def test_container_spec_required_fields() -> None:

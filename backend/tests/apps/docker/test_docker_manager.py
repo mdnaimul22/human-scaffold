@@ -1,7 +1,9 @@
 from __future__ import annotations
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
+import pytest
 from src.apps.docker import DockerManager, get_docker_manager
 from src.apps.docker.helpers.schema import ContainerSpec, ContainerState, ContainerStatus
+from src.helpers import NotFoundError
 
 def setup_function() -> None:
     DockerManager.reset_instance()
@@ -12,17 +14,32 @@ def test_singleton_instance() -> None:
     assert m1 is m2
 
 def test_reload_specs_missing_file() -> None:
-    with patch("src.apps.docker.manager.exists", return_value=False), patch(
-        "src.apps.docker.manager.write_json"
-    ) as mock_write:
-        mgr = DockerManager()
-        assert mgr._specs == {}
-        mock_write.assert_called_once_with("data/apps/docker/containers.json", [])
+    with patch("src.apps.docker.manager.exists", return_value=False):
+        with pytest.raises(NotFoundError):
+            DockerManager()
 
 def test_reload_specs_valid() -> None:
     sample_data = [
-        {"name": "c1", "image": "img1", "port": 8000, "bind_ip": "127.0.0.1", "network_mode": "app-net", "enabled": True},
-        {"name": "c2", "image": "img2", "port": 9000, "enabled": False},
+        {
+            "name": "c1",
+            "image": "img1",
+            "port": 8000,
+            "bind_ip": "127.0.0.1",
+            "network_mode": "app-net",
+            "restart_policy": "unless-stopped",
+            "enabled": True,
+            "background_pull": False,
+        },
+        {
+            "name": "c2",
+            "image": "img2",
+            "port": 9000,
+            "bind_ip": "127.0.0.1",
+            "network_mode": "app-net",
+            "restart_policy": "unless-stopped",
+            "enabled": False,
+            "background_pull": False,
+        },
     ]
     with patch("src.apps.docker.manager.exists", return_value=True), patch(
         "src.apps.docker.manager.read_json", return_value=sample_data
@@ -40,13 +57,30 @@ def test_ensure_running_unknown_spec() -> None:
 
 def test_ensure_running_installer_not_ready() -> None:
     mgr = DockerManager()
-    mgr._specs["dummy"] = ContainerSpec(name="dummy", image="dummy:latest", bind_ip="127.0.0.1", network_mode="bridge")
+    mgr._specs["dummy"] = ContainerSpec(
+        name="dummy",
+        image="dummy:latest",
+        bind_ip="127.0.0.1",
+        network_mode="bridge",
+        restart_policy="unless-stopped",
+        enabled=True,
+        background_pull=False,
+    )
     with patch.object(mgr._installer, "ensure_ready", return_value=False):
         assert mgr.ensure_running("dummy") is False
 
 def test_ensure_running_success() -> None:
     mgr = DockerManager()
-    mgr._specs["dummy"] = ContainerSpec(name="dummy", image="dummy:latest", port=9999, bind_ip="127.0.0.1", network_mode="bridge")
+    mgr._specs["dummy"] = ContainerSpec(
+        name="dummy",
+        image="dummy:latest",
+        port=9999,
+        bind_ip="127.0.0.1",
+        network_mode="bridge",
+        restart_policy="unless-stopped",
+        enabled=True,
+        background_pull=False,
+    )
     with patch.object(mgr._installer, "ensure_ready", return_value=True), patch.object(
         mgr._engine, "ensure_running", return_value=True
     ):
@@ -56,8 +90,8 @@ def test_ensure_running_success() -> None:
 def test_ensure_all() -> None:
     mgr = DockerManager()
     mgr._specs = {
-        "c1": ContainerSpec(name="c1", image="img1", bind_ip="127.0.0.1", network_mode="bridge"),
-        "c2": ContainerSpec(name="c2", image="img2", bind_ip="127.0.0.1", network_mode="bridge"),
+        "c1": ContainerSpec(name="c1", image="img1", bind_ip="127.0.0.1", network_mode="bridge", restart_policy="unless-stopped", enabled=True, background_pull=False),
+        "c2": ContainerSpec(name="c2", image="img2", bind_ip="127.0.0.1", network_mode="bridge", restart_policy="unless-stopped", enabled=True, background_pull=False),
     }
     with patch.object(mgr, "ensure_running", side_effect=[True, False]):
         results = mgr.ensure_all()
@@ -65,6 +99,10 @@ def test_ensure_all() -> None:
 
 def test_stop_container_and_stop_all() -> None:
     mgr = DockerManager()
+    mgr._specs = {
+        "c1": ContainerSpec(name="c1", image="img1", bind_ip="127.0.0.1", network_mode="bridge", restart_policy="unless-stopped", enabled=True, background_pull=False),
+        "c2": ContainerSpec(name="c2", image="img2", bind_ip="127.0.0.1", network_mode="bridge", restart_policy="unless-stopped", enabled=True, background_pull=False),
+    }
     mgr._started_by_us.add("c1")
     mgr._started_by_us.add("c2")
     with patch.object(mgr._engine, "stop", return_value=True):
@@ -72,6 +110,8 @@ def test_stop_container_and_stop_all() -> None:
         assert "c1" not in mgr._started_by_us
         mgr.stop_all()
         assert len(mgr._started_by_us) == 0
+    with pytest.raises(NotFoundError):
+        mgr.stop_container("missing")
 
 def test_get_status() -> None:
     mgr = DockerManager()

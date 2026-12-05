@@ -1,17 +1,15 @@
 from __future__ import annotations
 import threading
 from typing import Callable, Optional
-from src.config import Settings, exists, read_json, setup_logger, write_json
+from src.config import Settings, exists, read_json, setup_logger
+from src.helpers import NotFoundError
 from .helpers import (
-    ContainerSpec,
-    ContainerState,
-    CONTAINER_SPEC_ADAPTER,
     CONTAINER_SPECS_ADAPTER,
     ContainerEngine,
+    ContainerSpec,
+    ContainerState,
     ImagePuller,
     Installer,
-    host_port,
-    probe_host,
 )
 
 logger = setup_logger(Settings.LOG_DIR / "docker.log", name="apps.docker.manager")
@@ -49,25 +47,13 @@ class DockerManager:
         config_path = Settings.CONFIG_FILE
         with self._lock:
             if not exists(config_path):
-                try:
-                    write_json(config_path, [])
-                    logger.info(f"Initialized empty containers config file '{config_path}'.")
-                except Exception as err:
-                    logger.warning(f"Failed to initialize containers config '{config_path}': {err}")
-                self._specs = {}
-                return
-            raw_data = read_json(config_path)
-            if not isinstance(raw_data, list):
-                CONTAINER_SPECS_ADAPTER.validate_python(raw_data)
-                return
+                raise NotFoundError("DockerConfig", config_path)
+            specs = CONTAINER_SPECS_ADAPTER.validate_python(read_json(config_path))
             default_hosts = [h.strip() for h in Settings.EXTRA_HOSTS.split(",") if h.strip()]
             loaded: dict[str, ContainerSpec] = {}
-            for raw_entry in raw_data:
-                if not isinstance(raw_entry, dict):
-                    raise ValueError(f"Invalid container spec entry in '{config_path}': expected object")
-                if not raw_entry.get("enabled", True):
+            for spec in specs:
+                if not spec.enabled:
                     continue
-                spec = CONTAINER_SPEC_ADAPTER.validate_python(raw_entry)
                 if not spec.extra_hosts and default_hosts and spec.network_mode not in ("host", "none"):
                     spec = spec.model_copy(update={"extra_hosts": default_hosts})
                 loaded[spec.name] = spec
@@ -83,7 +69,7 @@ class DockerManager:
 
     @staticmethod
     def is_docker_available() -> bool:
-        return Installer.is_docker_ready()
+        return Installer().is_docker_ready()
 
     def is_image_available(self, image: str) -> bool:
         return self._images.is_available(image)
@@ -97,7 +83,7 @@ class DockerManager:
             logger.warning(f"No container specification found for '{name}'.")
             return False
 
-        if not self._installer.ensure_ready(auto_install=Settings.AUTO_INSTALL):
+        if not self._installer.ensure_ready():
             logger.warning("Docker host engine is not available.")
             return False
 
@@ -123,10 +109,11 @@ class DockerManager:
                 logger.warning(f"Container '{name}' failed to reach active state.")
         return results
 
-    def stop_container(self, name: str, timeout: Optional[int] = None) -> bool:
+    def stop_container(self, name: str) -> bool:
         spec = self.get_spec(name)
-        default_timeout = Settings.STOP_TIMEOUT_SEC
-        eff_timeout = timeout if timeout is not None else (spec.stop_grace_period if (spec and spec.stop_grace_period is not None) else default_timeout)
+        if spec is None:
+            raise NotFoundError("ContainerSpec", name)
+        eff_timeout = spec.stop_grace_period if spec.stop_grace_period is not None else Settings.STOP_TIMEOUT_SEC
         stopped = self._engine.stop(name, timeout=eff_timeout)
         if stopped:
             with self._lock:
@@ -148,7 +135,12 @@ class DockerManager:
         spec = self.get_spec(name)
         if spec is None:
             return self._engine.get_state(name)
-        return self._engine.get_state(name, port=host_port(spec), host=probe_host(spec.bind_ip))
+        return self._engine.get_state(
+            name,
+            port=self._engine.host_port(spec),
+            host=self._engine.probe_host(spec.bind_ip),
+        )
+
 
 def get_docker_manager() -> DockerManager:
     return DockerManager()
