@@ -14,9 +14,9 @@ from src.config.logger import (
     set_telemetry,
     reset_telemetry,
     measure_latency,
-    SanitizingFormatter,
-    ColorFormatter,
-    JsonLinesFormatter,
+    Sanitizing,
+    Colored,
+    JsonFormatter,
 )
 
 
@@ -52,8 +52,8 @@ def test_sanitizing_and_color_formatters() -> None:
     root_str = str(PROJECT_ROOT)
     home_str = os.path.expanduser("~")
 
-    plain = SanitizingFormatter(fmt="%(levelname)s %(message)s")
-    color = ColorFormatter(fmt="%(levelname)s %(message)s")
+    plain = Sanitizing(fmt="%(levelname)s %(message)s")
+    color = Colored(fmt="%(levelname)s %(message)s")
 
     try:
         raise RuntimeError(f"crash at {root_str}/src/fail.py and {home_str}/tool")
@@ -72,7 +72,7 @@ def test_sanitizing_and_color_formatters() -> None:
 def test_json_lines_formatter_sanitization() -> None:
     root_str = str(PROJECT_ROOT)
     home_str = os.path.expanduser("~")
-    formatter = JsonLinesFormatter()
+    formatter = JsonFormatter()
 
     rec = _make_record(
         f"job failed at {root_str}/data",

@@ -12,7 +12,7 @@ import traceback
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
-from logging.handlers import RotatingFileHandler
+from logging.handlers import RotatingFileHandler as FileHandler
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -24,7 +24,7 @@ _NOISY_LOGGERS: tuple[str, ...] = (
     "urllib3", "asyncio", "multipart",
 )
 
-_LOG_RECORD_RESERVED_ATTRS: frozenset[str] = frozenset({
+_RESERVED_ATTRS: frozenset[str] = frozenset({
     "name", "msg", "args", "levelname", "levelno",
     "pathname", "filename", "module", "exc_info",
     "exc_text", "stack_info", "lineno", "funcName",
@@ -32,22 +32,22 @@ _LOG_RECORD_RESERVED_ATTRS: frozenset[str] = frozenset({
     "threadName", "processName", "process", "message",
     "asctime",
 })
-_TELEMETRY_TOP_FIELDS: frozenset[str] = frozenset({
+_TELEMETRY_FIELDS: frozenset[str] = frozenset({
     "request_id", "job_id", "user_id", "client_ip",
     "service", "endpoint", "duration_ms",
 })
-_STANDARD_RECORD_ATTRS: frozenset[str] = _LOG_RECORD_RESERVED_ATTRS | _TELEMETRY_TOP_FIELDS
+_RECORD_ATTRS: frozenset[str] = _RESERVED_ATTRS | _TELEMETRY_FIELDS
 
 _lock = threading.Lock()
 _registry: dict[str, logging.Logger] = {}
-_file_handlers: dict[str, RotatingFileHandler] = {}
+_file_handlers: dict[str, FileHandler] = {}
 _configured_dirs: set[Path] = set()
 
 request_id_ctx: ContextVar[str] = ContextVar("request_id", default="-")
 telemetry_ctx: ContextVar[dict[str, Any]] = ContextVar("telemetry_ctx", default={})
 
 
-def _build_path_rules() -> tuple[tuple[re.Pattern[str], str], ...]:
+def _path_rules() -> tuple[tuple[re.Pattern[str], str], ...]:
     prefix_guard = r"(?<![A-Za-z0-9_.\-])"
     boundary = r"(?=$|[/\\\s\"',;:)\]}])"
     raw_entries: list[tuple[str, str]] = []
@@ -81,7 +81,7 @@ def _build_path_rules() -> tuple[tuple[re.Pattern[str], str], ...]:
     return tuple(rules)
 
 
-_PATH_RULES: tuple[tuple[re.Pattern[str], str], ...] = _build_path_rules()
+_PATH_RULES: tuple[tuple[re.Pattern[str], str], ...] = _path_rules()
 
 
 def sanitize_log_text(text: str) -> str:
@@ -177,22 +177,22 @@ def reset_telemetry(token: Any) -> None:
             pass
 
 
-class CorrelationIdFilter(logging.Filter):
+class IdFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         for key, val in telemetry_ctx.get().items():
-            if key not in _LOG_RECORD_RESERVED_ATTRS and not hasattr(record, key):
+            if key not in _RESERVED_ATTRS and not hasattr(record, key):
                 setattr(record, key, val)
         if not hasattr(record, "request_id"):
             record.request_id = request_id_ctx.get()
         return True
 
 
-class SanitizingFormatter(logging.Formatter):
+class Sanitizing(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         return sanitize_log_text(super().format(record))
 
 
-class ColorFormatter(SanitizingFormatter):
+class Colored(Sanitizing):
     COLORS = {
         "DEBUG": "\033[36m",
         "INFO": "\033[32m",
@@ -213,8 +213,8 @@ class ColorFormatter(SanitizingFormatter):
             record.levelname = orig
 
 
-class JsonLinesFormatter(logging.Formatter):
-    def _store_sanitized(self, target: dict[str, Any], key: Any, val: Any) -> None:
+class JsonFormatter(logging.Formatter):
+    def _store(self, target: dict[str, Any], key: Any, val: Any) -> None:
         safe_k = _sanitize_key(key)
         try:
             json.dumps(val, default=_safe_default)
@@ -226,11 +226,11 @@ class JsonLinesFormatter(logging.Formatter):
         metadata: dict[str, Any] = {}
         if hasattr(record, "metadata") and isinstance(record.metadata, dict):
             for k, v in record.metadata.items():
-                self._store_sanitized(metadata, k, v)
+                self._store(metadata, k, v)
 
         for key, val in record.__dict__.items():
-            if key not in _STANDARD_RECORD_ATTRS and not key.startswith("_"):
-                self._store_sanitized(metadata, key, val)
+            if key not in _RECORD_ATTRS and not key.startswith("_"):
+                self._store(metadata, key, val)
         return metadata
 
     def format(self, record: logging.LogRecord) -> str:
@@ -317,15 +317,15 @@ class JsonLinesFormatter(logging.Formatter):
         return None
 
 
-def _build_formatter() -> logging.Formatter:
-    return ColorFormatter(
+def _color_fmt() -> logging.Formatter:
+    return Colored(
         fmt="%(asctime)s %(levelname)s [%(request_id)s] %(name)s %(message)s",
         datefmt="%d-%m-%y %H:%M:%S",
     )
 
 
-def _build_plain_formatter() -> logging.Formatter:
-    return SanitizingFormatter(
+def _plain_fmt() -> logging.Formatter:
+    return Sanitizing(
         fmt="%(asctime)s %(levelname)-5s [%(request_id)s] %(name)s %(message)s",
         datefmt="%d-%m-%y %H:%M:%S",
     )
@@ -340,7 +340,7 @@ def _safe_symlink(target_name: str, link_path: Path) -> None:
         pass
 
 
-def _resolve_target(spec: str, root_log_dir: Path, default_base: str = "main.txt") -> tuple[Path, str, str, str]:
+def _resolve_path(spec: str, root_log_dir: Path, default_base: str = "main.txt") -> tuple[Path, str, str, str]:
     raw = spec.strip()
     if raw.endswith(".txt") or raw.endswith(".log"):
         ext = raw[raw.rfind(".") :]
@@ -386,7 +386,7 @@ def uvicorn_logging() -> None:
         uv_cfg = uvicorn.config.LOGGING_CONFIG
         if "formatters" in uv_cfg:
             formatter_dict = {
-                "()": "src.config.logger.ColorFormatter",
+                "()": "src.config.logger.Colored",
                 "fmt": fmt,
                 "datefmt": datefmt,
             }
@@ -395,7 +395,7 @@ def uvicorn_logging() -> None:
             if "access" in uv_cfg["formatters"]:
                 uv_cfg["formatters"]["access"] = dict(formatter_dict)
 
-        color_formatter = ColorFormatter(fmt=fmt, datefmt=datefmt)
+        color_formatter = Colored(fmt=fmt, datefmt=datefmt)
         for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
             uv_logger = logging.getLogger(name)
             for handler in uv_logger.handlers:
@@ -404,7 +404,7 @@ def uvicorn_logging() -> None:
         _ = str(err)
 
 
-def _configure_system(log_dir: Path, is_production: bool) -> None:
+def _init_root(log_dir: Path, is_production: bool) -> None:
     if log_dir in _configured_dirs:
         return
 
@@ -419,7 +419,7 @@ def _configure_system(log_dir: Path, is_production: bool) -> None:
     _configured_dirs.add(log_dir)
 
 
-class RotatingHandler(RotatingFileHandler):
+class RotatingHandler(FileHandler):
     def __init__(
         self,
         file_path: Path | str,
@@ -467,7 +467,7 @@ class RotatingHandler(RotatingFileHandler):
             self.release()
 
 
-def _get_or_create_handler(
+def _create_handler(
     file_path: Path,
     is_prod: bool,
     formatter: logging.Formatter,
@@ -475,7 +475,7 @@ def _get_or_create_handler(
     backup_count: int = 5,
     limit: int | None = None,
     threshold: int | None = None,
-) -> RotatingFileHandler:
+) -> FileHandler:
     key = str(file_path.resolve())
     if key in _file_handlers:
         existing = _file_handlers[key]
@@ -504,7 +504,7 @@ def _get_or_create_handler(
 
     ensure_dir(str(file_path.parent))
     if limit is not None:
-        handler: RotatingFileHandler = RotatingHandler(
+        handler: FileHandler = RotatingHandler(
             file_path,
             max_lines=limit,
             threshold_lines=threshold,
@@ -513,7 +513,7 @@ def _get_or_create_handler(
             encoding="utf-8",
         )
     else:
-        handler = RotatingFileHandler(
+        handler = FileHandler(
             file_path,
             maxBytes=max_bytes,
             backupCount=backup_count,
@@ -545,22 +545,20 @@ def setup_logger(
         if threshold < limit:
             raise ValueError("threshold must be >= limit")
 
-    explicit_name = name
-
     if boss_name is None:
         if log_path is not None:
             boss_name = log_path
-        elif explicit_name:
-            boss_name = f"{explicit_name}.log"
+        elif name:
+            boss_name = f"{name}.log"
         else:
             boss_name = "main.txt"
 
-    if explicit_name:
-        logger_key = str(explicit_name)
+    if name:
+        logger_key = str(name)
     elif his_name is not None:
-        logger_key = _resolve_target(str(his_name), Path("logs"))[3]
+        logger_key = _resolve_path(str(his_name), Path("logs"))[3]
     elif isinstance(boss_name, str) and not ("/" in boss_name or "\\" in boss_name):
-        logger_key = _resolve_target(boss_name, Path("logs"))[3]
+        logger_key = _resolve_path(boss_name, Path("logs"))[3]
     else:
         logger_key = Path(str(boss_name)).stem
 
@@ -576,31 +574,31 @@ def setup_logger(
         is_prod: bool = Settings.is_production
         log_dir: Path = Settings.LOG_DIR
 
-        _configure_system(log_dir, is_prod)
+        _init_root(log_dir, is_prod)
 
         logger = logging.getLogger(logger_key)
         logger.setLevel(logging.DEBUG)
         logger.propagate = False
-        if not any(isinstance(f, CorrelationIdFilter) for f in logger.filters):
-            logger.addFilter(CorrelationIdFilter())
+        if not any(isinstance(f, IdFilter) for f in logger.filters):
+            logger.addFilter(IdFilter())
 
         if logger.handlers:
             _registry[logger_key] = logger
             return logger
 
-        plain_fmt = _build_plain_formatter()
+        plain_fmt = _plain_fmt()
 
-        is_named_spec = his_name is not None or (
+        is_nested = his_name is not None or (
             isinstance(boss_name, str)
             and "/" not in boss_name
             and "\\" not in boss_name
             and (boss_name.strip() == "main.txt" or boss_name.strip().count(".") >= 2)
         )
 
-        if is_named_spec:
-            boss_dir, boss_full, boss_alias, _ = _resolve_target(str(boss_name), log_dir, default_base="main.txt")
+        if is_nested:
+            boss_dir, boss_file, _, _ = _resolve_path(str(boss_name), log_dir, default_base="main.txt")
             boss_path = boss_dir / "main.txt"
-            boss_handler = _get_or_create_handler(
+            boss_handler = _create_handler(
                 boss_path,
                 is_prod,
                 plain_fmt,
@@ -613,10 +611,10 @@ def setup_logger(
                 logger.addHandler(boss_handler)
 
             if his_name is not None:
-                his_dir, his_full, his_alias, _ = _resolve_target(str(his_name), log_dir, default_base="main.txt")
-                his_path = his_dir / his_full
+                his_dir, sub_file, sub_alias, _ = _resolve_path(str(his_name), log_dir, default_base="main.txt")
+                his_path = his_dir / sub_file
                 if his_path.resolve() != boss_path.resolve():
-                    his_handler = _get_or_create_handler(
+                    his_handler = _create_handler(
                         his_path,
                         is_prod,
                         plain_fmt,
@@ -627,16 +625,16 @@ def setup_logger(
                     )
                     if his_handler not in logger.handlers:
                         logger.addHandler(his_handler)
-                if his_full != his_alias:
-                    _safe_symlink(his_full, his_dir / his_alias)
+                if sub_file != sub_alias:
+                    _safe_symlink(sub_file, his_dir / sub_alias)
 
-            _safe_symlink("main.txt", boss_dir / boss_full)
+            _safe_symlink("main.txt", boss_dir / boss_file)
             target_path = boss_path
         else:
             target_path = Path(boss_name) if isinstance(boss_name, (str, Path)) else log_dir / "app.log"
             if not target_path.is_absolute():
                 target_path = log_dir / target_path
-            target_handler = _get_or_create_handler(
+            target_handler = _create_handler(
                 target_path,
                 is_prod,
                 plain_fmt,
@@ -650,22 +648,22 @@ def setup_logger(
 
         console_handler = logging.StreamHandler(sys.stdout)
         console_handler.setLevel(logging.WARNING if is_prod else logging.DEBUG)
-        console_handler.setFormatter(_build_formatter())
+        console_handler.setFormatter(_color_fmt())
         logger.addHandler(console_handler)
 
         if telemetry and limit is None:
-            telemetry_dir = target_path.parent if target_path.is_absolute() else log_dir
-            telemetry_path = telemetry_dir / "telemetry.jsonl"
-            if target_path.resolve() != telemetry_path.resolve():
-                telemetry_handler = _get_or_create_handler(
-                    telemetry_path,
+            tel_dir = target_path.parent if target_path.is_absolute() else log_dir
+            tel_path = tel_dir / "telemetry.jsonl"
+            if target_path.resolve() != tel_path.resolve():
+                tel_handler = _create_handler(
+                    tel_path,
                     is_prod,
-                    JsonLinesFormatter(),
+                    JsonFormatter(),
                     max_bytes=max_bytes,
                     backup_count=backup_count,
                 )
-                if telemetry_handler not in logger.handlers:
-                    logger.addHandler(telemetry_handler)
+                if tel_handler not in logger.handlers:
+                    logger.addHandler(tel_handler)
 
         _registry[logger_key] = logger
         return logger

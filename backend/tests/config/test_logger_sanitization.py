@@ -5,15 +5,15 @@ import sys
 import uuid
 import src.config.logger as cfg_logger
 from src.config import (
-    JsonLinesFormatter,
-    SanitizingFormatter,
+    JsonFormatter,
+    Sanitizing,
     delete,
     get_abs_path,
     read_text,
     sanitize_log_text,
     setup_logger,
 )
-from src.config.logger import ColorFormatter
+from src.config.logger import Colored
 from src.config.paths import PROJECT_ROOT
 
 
@@ -59,8 +59,8 @@ def test_plain_and_color_formatters_sanitize_message_and_traceback() -> None:
     root_str = str(PROJECT_ROOT)
     home_str = os.path.expanduser("~")
 
-    plain = SanitizingFormatter(fmt="%(levelname)s %(message)s")
-    color = ColorFormatter(fmt="%(levelname)s %(message)s")
+    plain = Sanitizing(fmt="%(levelname)s %(message)s")
+    color = Colored(fmt="%(levelname)s %(message)s")
 
     try:
         raise RuntimeError(f"boom at {root_str}/tmp/file.mp4 and {home_str}/miniconda3/bin/yt-dlp")
@@ -81,7 +81,7 @@ def test_plain_and_color_formatters_sanitize_message_and_traceback() -> None:
 def test_json_lines_formatter_sanitizes_message_error_and_metadata() -> None:
     root_str = str(PROJECT_ROOT)
     home_str = os.path.expanduser("~")
-    formatter = JsonLinesFormatter()
+    formatter = JsonFormatter()
 
     try:
         raise ValueError(f"bad path {root_str}/tmp/in.mp4")

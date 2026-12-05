@@ -29,9 +29,9 @@ from .logger import (
     shutdown_logger,
     request_id_ctx,
     sanitize_log_text,
-    CorrelationIdFilter,
-    JsonLinesFormatter,
-    SanitizingFormatter,
+    IdFilter,
+    JsonFormatter,
+    Sanitizing,
 )
 
 __all__ = [
@@ -100,7 +100,7 @@ __all__ = [
     "shutdown_logger",
     "request_id_ctx",
     "sanitize_log_text",
-    "CorrelationIdFilter",
-    "JsonLinesFormatter",
-    "SanitizingFormatter",
+    "IdFilter",
+    "JsonFormatter",
+    "Sanitizing",
 ]
