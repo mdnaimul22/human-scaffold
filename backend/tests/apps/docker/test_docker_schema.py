@@ -9,15 +9,23 @@ from src.apps.docker.helpers.schema import (
     CONTAINER_SPEC_ADAPTER,
 )
 
-def test_container_spec_defaults() -> None:
-    spec = ContainerSpec(name="test-redis", image="redis:alpine", bind_ip="127.0.0.1", network_mode="bridge")
+def test_container_spec_required_fields() -> None:
+    spec = ContainerSpec(
+        name="test-redis",
+        image="redis:alpine",
+        bind_ip="127.0.0.1",
+        network_mode="bridge",
+        restart_policy="unless-stopped",
+        enabled=True,
+        background_pull=False,
+    )
     assert spec.name == "test-redis"
     assert spec.image == "redis:alpine"
     assert spec.port is None
     assert spec.host_port is None
     assert spec.bind_ip == "127.0.0.1"
     assert spec.network_mode == "bridge"
-    assert spec.restart_policy == "always"
+    assert spec.restart_policy == "unless-stopped"
     assert spec.enabled is True
     assert spec.background_pull is False
     assert spec.environment == {}
@@ -30,6 +38,7 @@ def test_container_spec_custom_fields() -> None:
         port=4416,
         bind_ip="0.0.0.0",
         network_mode="host",
+        restart_policy="always",
         environment={"KEY": "VAL"},
         volumes={"/data": "/data"},
         enabled=False,
@@ -38,6 +47,7 @@ def test_container_spec_custom_fields() -> None:
     assert spec.port == 4416
     assert spec.bind_ip == "0.0.0.0"
     assert spec.network_mode == "host"
+    assert spec.restart_policy == "always"
     assert spec.environment["KEY"] == "VAL"
     assert spec.volumes["/data"] == "/data"
     assert spec.enabled is False
@@ -45,18 +55,21 @@ def test_container_spec_custom_fields() -> None:
 
 def test_container_spec_validation_failure() -> None:
     with pytest.raises(ValidationError):
-        ContainerSpec(name="", image="valid:image", bind_ip="127.0.0.1", network_mode="bridge")
+        ContainerSpec(name="", image="valid:image", bind_ip="127.0.0.1", network_mode="bridge", restart_policy="always", enabled=True, background_pull=False)
 
     with pytest.raises(ValidationError):
-        ContainerSpec(name="valid", image="", bind_ip="127.0.0.1", network_mode="bridge")
+        ContainerSpec(name="valid", image="", bind_ip="127.0.0.1", network_mode="bridge", restart_policy="always", enabled=True, background_pull=False)
 
     with pytest.raises(ValidationError):
-        ContainerSpec(name="valid", image="valid:image")
+        ContainerSpec(name="valid", image="valid:image", bind_ip="127.0.0.1", network_mode="bridge")
+
+    with pytest.raises(ValidationError):
+        ContainerSpec(name="   ", image="valid:image", bind_ip="127.0.0.1", network_mode="bridge", restart_policy="always", enabled=True, background_pull=False)
 
 def test_container_specs_adapter_valid_list() -> None:
     payload = [
-        {"name": "c1", "image": "img1", "port": 8080, "bind_ip": "127.0.0.1", "network_mode": "bridge"},
-        {"name": "c2", "image": "img2", "bind_ip": "127.0.0.1", "network_mode": "host"},
+        {"name": "c1", "image": "img1", "port": 8080, "bind_ip": "127.0.0.1", "network_mode": "bridge", "restart_policy": "unless-stopped", "enabled": True, "background_pull": False},
+        {"name": "c2", "image": "img2", "bind_ip": "127.0.0.1", "network_mode": "host", "restart_policy": "no", "enabled": False, "background_pull": True},
     ]
     specs = CONTAINER_SPECS_ADAPTER.validate_python(payload)
     assert len(specs) == 2

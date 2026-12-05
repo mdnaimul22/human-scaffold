@@ -32,6 +32,8 @@ class ImagePuller:
             return image in self._pulling_images
 
     def pull(self, image: str, timeout: int = 180) -> bool:
+        if not shutil.which("docker"):
+            return False
         if self.is_available(image):
             return True
         logger.info(f"Downloading Docker image '{image}' synchronously. Please wait...")
@@ -68,11 +70,10 @@ class ImagePuller:
 
     def _run_background_pull(self, image: str, on_complete: Optional[Callable[[], None]]) -> None:
         try:
-            res = subprocess.run(
-                ["docker", "pull", image],
-                capture_output=True,
-                text=True,
-            )
+            if not shutil.which("docker"):
+                logger.warning(f"Docker CLI not found for background pull of '{image}'.")
+                return
+            res = subprocess.run(["docker", "pull", image], capture_output=True, text=True)
             if res.returncode == 0:
                 logger.info(f"Background pull for Docker image '{image}' succeeded.")
                 if on_complete:
