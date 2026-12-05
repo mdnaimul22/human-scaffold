@@ -30,7 +30,7 @@ _RESERVED_ATTRS: frozenset[str] = frozenset({
     "exc_text", "stack_info", "lineno", "funcName",
     "created", "msecs", "relativeCreated", "thread",
     "threadName", "processName", "process", "message",
-    "asctime",
+    "asctime", "taskName",
 })
 _TELEMETRY_FIELDS: frozenset[str] = frozenset({
     "request_id", "job_id", "user_id", "client_ip",
