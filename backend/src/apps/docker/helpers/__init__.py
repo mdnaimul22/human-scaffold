@@ -8,7 +8,7 @@ from .schema import (
 )
 from .installer import Installer
 from .image import ImagePuller
-from .container import ContainerEngine, is_port_open
+from .container import ContainerEngine, host_port, is_port_open, probe_host
 
 __all__ = [
     # schema.py
@@ -23,5 +23,7 @@ __all__ = [
     "ImagePuller",
     # container.py
     "ContainerEngine",
+    "host_port",
     "is_port_open",
+    "probe_host",
 ]

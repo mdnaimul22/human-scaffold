@@ -11,6 +11,8 @@ from .helpers import (
     ContainerEngine,
     ImagePuller,
     Installer,
+    host_port,
+    probe_host,
 )
 
 logger = setup_logger(Settings.LOG_DIR / "docker.log", name="apps.docker.manager")
@@ -189,10 +191,9 @@ class DockerManager:
 
     def get_status(self, name: str) -> ContainerState:
         spec = self.get_spec(name)
-        port = (spec.port if spec.network_mode == "host" else (spec.host_port or spec.port)) if spec else None
-        raw_host = spec.bind_ip if spec else "127.0.0.1"
-        host = "127.0.0.1" if raw_host.strip() in ("", "0.0.0.0", "::") else raw_host
-        return self._engine.get_state(name, port=port, host=host)
+        if spec is None:
+            return self._engine.get_state(name)
+        return self._engine.get_state(name, port=host_port(spec), host=probe_host(spec.bind_ip))
 
 def get_docker_manager() -> DockerManager:
     return DockerManager()

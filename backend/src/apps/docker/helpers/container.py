@@ -11,29 +11,38 @@ from .image import ImagePuller
 
 logger = setup_logger(Settings.LOG_DIR / "docker.log", name="apps.docker.container")
 
+_POLL_INTERVAL_SEC = 0.3
+
+
 def _sleep_interval(seconds: float) -> None:
     time.sleep(seconds)
 
-def is_port_open(port: int, host: str = "127.0.0.1", timeout: float = 0.5) -> bool:
+
+def is_port_open(port: int, host: str = "127.0.0.1", timeout: Optional[float] = None) -> bool:
+    eff_timeout = Settings.PROBE_TIMEOUT_SEC if timeout is None else timeout
     try:
-        with socket.create_connection((host, port), timeout=timeout):
+        with socket.create_connection((host, port), timeout=eff_timeout):
             return True
     except OSError:
         return False
 
-def _probe_host(bind_ip: str) -> str:
-    """Resolve wildcard or empty bind addresses to loopback for local TCP health checks."""
-    clean = bind_ip.strip()
-    return "127.0.0.1" if clean in ("", "0.0.0.0", "::") else clean
+
+def probe_host(bind_ip: str) -> str:
+    return "127.0.0.1" if bind_ip in ("0.0.0.0", "::") else bind_ip
 
 
-def _host_port(spec: ContainerSpec) -> Optional[int]:
-    """Return the host-side TCP port where the container is exposed."""
+def host_port(spec: ContainerSpec) -> Optional[int]:
     if spec.port is None or spec.network_mode == "none":
         return None
-    if spec.network_mode == "host":
-        return spec.port
-    return spec.host_port or spec.port
+    return spec.port if spec.network_mode == "host" else (spec.host_port or spec.port)
+
+
+def _wait_for_port(port: int, host: str, max_retries: int) -> bool:
+    for _ in range(max_retries):
+        if is_port_open(port, host=host):
+            return True
+        _sleep_interval(_POLL_INTERVAL_SEC)
+    return False
 
 
 class ContainerEngine:
@@ -48,8 +57,12 @@ class ContainerEngine:
                 details="Docker CLI not found",
             )
         try:
-            inspect_cmd = ["docker", "inspect", "--format", "{{.State.Running}}", name]
-            res = subprocess.run(inspect_cmd, capture_output=True, text=True, timeout=10)
+            res = subprocess.run(
+                ["docker", "inspect", "--format", "{{.State.Running}}", name],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
             if res.returncode != 0:
                 return ContainerState(
                     name=name,
@@ -87,11 +100,9 @@ class ContainerEngine:
             return False
         if port is None:
             return True
-        for _ in range(max_retries):
-            if is_port_open(port, host=host, timeout=0.3):
-                logger.info(f"Container '{name}' started and port {port} is responsive.")
-                return True
-            _sleep_interval(0.3)
+        if _wait_for_port(port, host, max_retries):
+            logger.info(f"Container '{name}' started and port {port} is responsive.")
+            return True
         logger.warning(f"Container '{name}' started but port {port} did not respond within timeout.")
         return False
 
@@ -125,7 +136,7 @@ class ContainerEngine:
             "--name", spec.name,
             "--restart", spec.restart_policy,
         ]
-        h_port = _host_port(spec)
+        h_port = host_port(spec)
         if spec.network_mode in ("host", "none"):
             cmd.extend(["--net", spec.network_mode])
         else:
@@ -156,17 +167,11 @@ class ContainerEngine:
             return False
 
         if h_port is None:
-            state = cls.get_state(spec.name)
-            return state.is_running
+            return cls.get_state(spec.name).is_running
 
-        probe_host = _probe_host(spec.bind_ip)
-        probe_timeout = Settings.PROBE_TIMEOUT_SEC
-        for _ in range(max_retries):
-            if is_port_open(h_port, host=probe_host, timeout=probe_timeout):
-                _sleep_interval(0.5)
-                logger.info(f"Container '{spec.name}' is verified healthy on port {h_port}.")
-                return True
-            _sleep_interval(0.3)
+        if _wait_for_port(h_port, probe_host(spec.bind_ip), max_retries):
+            logger.info(f"Container '{spec.name}' is verified healthy on port {h_port}.")
+            return True
 
         logger.warning(f"Container '{spec.name}' launched but port {h_port} failed to respond.")
         return False
@@ -178,19 +183,17 @@ class ContainerEngine:
         image_mgr: ImagePuller,
         on_bg_ready: Optional[Callable[[], None]] = None,
     ) -> bool:
-        h_port = _host_port(spec)
-        probe_host = _probe_host(spec.bind_ip)
-        probe_timeout = Settings.PROBE_TIMEOUT_SEC
-        if h_port is not None and is_port_open(h_port, host=probe_host, timeout=probe_timeout):
+        h_port = host_port(spec)
+        target_host = probe_host(spec.bind_ip)
+        if h_port is not None and is_port_open(h_port, host=target_host):
             return True
 
-        state = cls.get_state(spec.name, port=h_port, host=probe_host)
+        state = cls.get_state(spec.name, port=h_port, host=target_host)
         if state.is_running and (h_port is None or state.port_open):
             return True
 
         if state.status == ContainerStatus.STOPPED:
-            started = cls.start_existing(spec.name, port=h_port, host=probe_host)
-            if started:
+            if cls.start_existing(spec.name, port=h_port, host=target_host):
                 return True
             logger.warning(f"Existing container '{spec.name}' failed to resume. Recreating...")
 

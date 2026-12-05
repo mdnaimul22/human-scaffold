@@ -1,7 +1,7 @@
 from __future__ import annotations
 from enum import Enum
 from typing import Optional
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import BaseModel, Field, TypeAdapter, field_validator
 
 class ContainerStatus(str, Enum):
     RUNNING = "running"
@@ -21,6 +21,14 @@ class ContainerSpec(BaseModel):
     command: Optional[str] = None
     environment: dict[str, str] = Field(default_factory=dict)
     volumes: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("bind_ip", "network_mode")
+    @classmethod
+    def _strip_required_str(cls, val: str) -> str:
+        clean = val.strip()
+        if not clean:
+            raise ValueError("must not be empty or whitespace")
+        return clean
     extra_hosts: list[str] = Field(default_factory=list)
     stop_grace_period: Optional[int] = Field(default=None, ge=1, le=300)
     enabled: bool = True
