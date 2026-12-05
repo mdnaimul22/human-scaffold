@@ -7,7 +7,7 @@ import time
 from typing import Callable, Optional
 from src.config import Settings, setup_logger
 from .image import ImagePuller
-from .schema import ContainerSpec, ContainerState, ContainerStatus
+from src.apps.docker.schema.model import Container, State, Status
 
 logger = setup_logger(Settings.LOG_DIR / "docker.log", name="apps.docker.container")
 
@@ -29,7 +29,7 @@ class ContainerEngine:
     def probe_host(self, bind_ip: str) -> str:
         return "127.0.0.1" if bind_ip in ("0.0.0.0", "::") else bind_ip
 
-    def host_port(self, spec: ContainerSpec) -> Optional[int]:
+    def host_port(self, spec: Container) -> Optional[int]:
         if spec.port is None or spec.network_mode == "none":
             return None
         if spec.network_mode == "host":
@@ -43,11 +43,11 @@ class ContainerEngine:
             self._sleep_interval(self._poll_interval_sec)
         return False
 
-    def get_state(self, name: str, port: Optional[int] = None, host: str = "127.0.0.1") -> ContainerState:
+    def get_state(self, name: str, port: Optional[int] = None, host: str = "127.0.0.1") -> State:
         if not shutil.which("docker"):
-            return ContainerState(
+            return State(
                 name=name,
-                status=ContainerStatus.UNKNOWN,
+                status=Status.UNKNOWN,
                 port_open=False,
                 is_running=False,
                 details="Docker CLI not found",
@@ -60,17 +60,17 @@ class ContainerEngine:
                 timeout=10,
             )
             if res.returncode != 0:
-                return ContainerState(
+                return State(
                     name=name,
-                    status=ContainerStatus.MISSING,
+                    status=Status.MISSING,
                     port_open=False,
                     is_running=False,
-                    details=res.stderr.strip(),
+                    details=res.stderr.strip() or "Container inspect failed",
                 )
             is_running = res.stdout.strip().lower() == "true"
-            status = ContainerStatus.RUNNING if is_running else ContainerStatus.STOPPED
+            status = Status.RUNNING if is_running else Status.STOPPED
             port_open = self.is_port_open(port, host) if port is not None else is_running
-            return ContainerState(
+            return State(
                 name=name,
                 status=status,
                 port_open=port_open,
@@ -79,12 +79,12 @@ class ContainerEngine:
             )
         except Exception as err:
             logger.debug(f"Exception checking state for container '{name}': {err}")
-            return ContainerState(
+            return State(
                 name=name,
-                status=ContainerStatus.UNKNOWN,
+                status=Status.UNKNOWN,
                 port_open=False,
                 is_running=False,
-                details=str(err),
+                details=str(err) or "Container inspect error",
             )
 
     def start_existing(self, name: str, port: Optional[int] = None, host: str = "127.0.0.1", max_retries: int = 20) -> bool:
@@ -119,7 +119,7 @@ class ContainerEngine:
             logger.warning(f"Exception ensuring network '{clean}': {err}")
             return False
 
-    def launch_fresh(self, spec: ContainerSpec, max_retries: int = 30) -> bool:
+    def launch_fresh(self, spec: Container, max_retries: int = 30) -> bool:
         subprocess.run(["docker", "rm", "-f", spec.name], capture_output=True, text=True, timeout=15)
         if not self.ensure_network(spec.network_mode):
             return False
@@ -167,7 +167,7 @@ class ContainerEngine:
 
     def ensure_running(
         self,
-        spec: ContainerSpec,
+        spec: Container,
         image_mgr: ImagePuller,
         on_bg_ready: Optional[Callable[[], None]] = None,
     ) -> bool:
@@ -180,7 +180,7 @@ class ContainerEngine:
         if state.is_running and (h_port is None or state.port_open):
             return True
 
-        if state.status == ContainerStatus.STOPPED:
+        if state.status == Status.STOPPED:
             if self.start_existing(spec.name, port=h_port, host=target_host):
                 return True
             logger.warning(f"Existing container '{spec.name}' failed to resume. Recreating...")

@@ -3,14 +3,21 @@ from enum import Enum
 from typing import Optional
 from pydantic import BaseModel, Field, TypeAdapter, field_validator
 
-class ContainerStatus(str, Enum):
+class Status(str, Enum):
     RUNNING = "running"
     STOPPED = "stopped"
     MISSING = "missing"
     FAILED = "failed"
     UNKNOWN = "unknown"
 
-class ContainerSpec(BaseModel):
+class State(BaseModel):
+    name: str = Field(..., min_length=1)
+    status: Status
+    port_open: bool
+    is_running: bool
+    details: str = Field("", min_length=1)
+
+class Container(BaseModel):
     name: str = Field(..., min_length=1)
     image: str = Field(..., min_length=1)
     port: Optional[int] = None
@@ -34,11 +41,4 @@ class ContainerSpec(BaseModel):
             raise ValueError("must not be empty or whitespace")
         return clean
 
-class ContainerState(BaseModel):
-    name: str
-    status: ContainerStatus
-    port_open: bool
-    is_running: bool
-    details: str = ""
-
-CONTAINER_SPECS_ADAPTER: TypeAdapter[list[ContainerSpec]] = TypeAdapter(list[ContainerSpec])
+CONTAINER_SPECS: TypeAdapter[list[Container]] = TypeAdapter(list[Container])

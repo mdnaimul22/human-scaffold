@@ -2,7 +2,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 from src.apps.docker.helpers.container import ContainerEngine
 from src.apps.docker.helpers.image import ImagePuller
-from src.apps.docker.helpers.schema import ContainerSpec, ContainerStatus
+from src.apps.docker.schema.model import Container, Status
 
 def test_is_port_open() -> None:
     engine = ContainerEngine()
@@ -18,7 +18,7 @@ def test_get_state_when_running() -> None:
         "subprocess.run", return_value=mock_res
     ), patch.object(engine, "is_port_open", return_value=True):
         state = engine.get_state("test-redis", port=6379)
-        assert state.status == ContainerStatus.RUNNING
+        assert state.status == Status.RUNNING
         assert state.is_running is True
         assert state.port_open is True
 
@@ -27,7 +27,7 @@ def test_get_state_when_missing() -> None:
     mock_res = MagicMock(returncode=1, stderr="No such object")
     with patch("shutil.which", return_value="/usr/bin/docker"), patch("subprocess.run", return_value=mock_res):
         state = engine.get_state("missing-c")
-        assert state.status == ContainerStatus.MISSING
+        assert state.status == Status.MISSING
         assert state.is_running is False
 
 def test_start_existing_success() -> None:
@@ -46,7 +46,7 @@ def test_start_existing_cmd_failure() -> None:
 
 def test_launch_fresh_host_mode() -> None:
     engine = ContainerEngine()
-    spec = ContainerSpec(
+    spec = Container(
         name="test-pot",
         image="pot:latest",
         port=4416,
@@ -76,7 +76,7 @@ def test_launch_fresh_host_mode() -> None:
 
 def test_launch_fresh_bridge_mode() -> None:
     engine = ContainerEngine()
-    spec = ContainerSpec(
+    spec = Container(
         name="test-redis",
         image="redis:alpine",
         port=6379,
@@ -100,7 +100,7 @@ def test_launch_fresh_bridge_mode() -> None:
 
 def test_ensure_running_already_open() -> None:
     engine = ContainerEngine()
-    spec = ContainerSpec(
+    spec = Container(
         name="test-redis",
         image="redis:alpine",
         port=6379,
@@ -116,7 +116,7 @@ def test_ensure_running_already_open() -> None:
 
 def test_ensure_running_triggers_bg_pull_when_configured() -> None:
     engine = ContainerEngine()
-    spec = ContainerSpec(
+    spec = Container(
         name="test-bg-spec",
         image="test:latest",
         bind_ip="127.0.0.1",
@@ -127,7 +127,7 @@ def test_ensure_running_triggers_bg_pull_when_configured() -> None:
     )
     image_mgr = ImagePuller()
     with patch.object(engine, "is_port_open", return_value=False), patch.object(
-        engine, "get_state", return_value=MagicMock(is_running=False, status=ContainerStatus.MISSING)
+        engine, "get_state", return_value=MagicMock(is_running=False, status=Status.MISSING)
     ), patch.object(image_mgr, "is_available", return_value=False), patch.object(
         image_mgr, "pull_background"
     ) as mock_bg_pull:
@@ -136,7 +136,7 @@ def test_ensure_running_triggers_bg_pull_when_configured() -> None:
 
 def test_ensure_running_uses_host_port_when_mapped() -> None:
     engine = ContainerEngine()
-    spec = ContainerSpec(
+    spec = Container(
         name="test-pg",
         image="postgres:16-alpine",
         port=5432,
@@ -157,7 +157,7 @@ def test_ensure_running_uses_host_port_when_mapped() -> None:
     mock_rm = MagicMock(returncode=0)
     mock_run = MagicMock(returncode=0)
     with patch.object(engine, "is_port_open", side_effect=fake_port_open), patch.object(
-        engine, "get_state", return_value=MagicMock(is_running=False, status=ContainerStatus.MISSING)
+        engine, "get_state", return_value=MagicMock(is_running=False, status=Status.MISSING)
     ) as mock_state, patch.object(image_mgr, "is_available", return_value=True), patch(
         "subprocess.run", side_effect=[mock_rm, mock_run]
     ) as mock_sub, patch.object(engine, "_sleep_interval"):

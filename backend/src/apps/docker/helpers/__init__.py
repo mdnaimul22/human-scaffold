@@ -2,19 +2,14 @@ from __future__ import annotations
 from .container import ContainerEngine
 from .image import ImagePuller
 from .installer import Installer
-from .schema import (
-    CONTAINER_SPECS_ADAPTER,
-    ContainerSpec,
-    ContainerState,
-    ContainerStatus,
-)
+from src.apps.docker.schema.model import CONTAINERS_ADAPTER, Container, State, Status
 
 __all__ = [
     # schema.py
-    "ContainerSpec",
-    "ContainerState",
-    "ContainerStatus",
-    "CONTAINER_SPECS_ADAPTER",
+    "Container",
+    "State",
+    "Status",
+    "CONTAINERS_ADAPTER",
     # installer.py
     "Installer",
     # image.py

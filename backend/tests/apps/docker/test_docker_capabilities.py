@@ -8,7 +8,7 @@ import pytest
 from pydantic import ValidationError
 from src.apps.docker.helpers.container import ContainerEngine
 from src.apps.docker.helpers.image import ImagePuller
-from src.apps.docker.helpers.schema import ContainerSpec
+from src.apps.docker.schema.model import Container
 from src.apps.docker.manager import DockerManager
 from src.config import Settings, delete, parse_env_dict, read_text, write_text
 from src.config.apps.docker import DockerSettings
@@ -167,7 +167,7 @@ def test_ensure_network_and_launch_fresh_with_extra_hosts_and_wildcard_probe() -
     assert engine.ensure_network("host") is True
     assert engine.ensure_network("none") is True
 
-    spec = ContainerSpec(
+    spec = Container(
         name="app-net-test",
         image="postgres:16-alpine",
         port=5432,
@@ -229,7 +229,7 @@ def test_live_kiri_custom_network_and_host_gateway() -> None:
 
     t = threading.Thread(target=_serve, daemon=True)
     t.start()
-    probe_spec = ContainerSpec(
+    probe_spec = Container(
         name="hs-cap-redis",
         image="redis:7-alpine",
         port=6379,

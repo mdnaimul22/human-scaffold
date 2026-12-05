@@ -2,7 +2,7 @@ from __future__ import annotations
 from unittest.mock import patch
 import pytest
 from src.apps.docker import DockerManager, get_docker_manager
-from src.apps.docker.helpers.schema import ContainerSpec, ContainerState, ContainerStatus
+from src.apps.docker.schema.model import Container, State, Status
 from src.helpers import NotFoundError
 
 def setup_function() -> None:
@@ -57,7 +57,7 @@ def test_ensure_running_unknown_spec() -> None:
 
 def test_ensure_running_installer_not_ready() -> None:
     mgr = DockerManager()
-    mgr._specs["dummy"] = ContainerSpec(
+    mgr._specs["dummy"] = Container(
         name="dummy",
         image="dummy:latest",
         bind_ip="127.0.0.1",
@@ -71,7 +71,7 @@ def test_ensure_running_installer_not_ready() -> None:
 
 def test_ensure_running_success() -> None:
     mgr = DockerManager()
-    mgr._specs["dummy"] = ContainerSpec(
+    mgr._specs["dummy"] = Container(
         name="dummy",
         image="dummy:latest",
         port=9999,
@@ -90,8 +90,8 @@ def test_ensure_running_success() -> None:
 def test_ensure_all() -> None:
     mgr = DockerManager()
     mgr._specs = {
-        "c1": ContainerSpec(name="c1", image="img1", bind_ip="127.0.0.1", network_mode="bridge", restart_policy="unless-stopped", enabled=True, background_pull=False),
-        "c2": ContainerSpec(name="c2", image="img2", bind_ip="127.0.0.1", network_mode="bridge", restart_policy="unless-stopped", enabled=True, background_pull=False),
+        "c1": Container(name="c1", image="img1", bind_ip="127.0.0.1", network_mode="bridge", restart_policy="unless-stopped", enabled=True, background_pull=False),
+        "c2": Container(name="c2", image="img2", bind_ip="127.0.0.1", network_mode="bridge", restart_policy="unless-stopped", enabled=True, background_pull=False),
     }
     with patch.object(mgr, "ensure_running", side_effect=[True, False]):
         results = mgr.ensure_all()
@@ -100,8 +100,8 @@ def test_ensure_all() -> None:
 def test_stop_container_and_stop_all() -> None:
     mgr = DockerManager()
     mgr._specs = {
-        "c1": ContainerSpec(name="c1", image="img1", bind_ip="127.0.0.1", network_mode="bridge", restart_policy="unless-stopped", enabled=True, background_pull=False),
-        "c2": ContainerSpec(name="c2", image="img2", bind_ip="127.0.0.1", network_mode="bridge", restart_policy="unless-stopped", enabled=True, background_pull=False),
+        "c1": Container(name="c1", image="img1", bind_ip="127.0.0.1", network_mode="bridge", restart_policy="unless-stopped", enabled=True, background_pull=False),
+        "c2": Container(name="c2", image="img2", bind_ip="127.0.0.1", network_mode="bridge", restart_policy="unless-stopped", enabled=True, background_pull=False),
     }
     mgr._started_by_us.add("c1")
     mgr._started_by_us.add("c2")
@@ -115,15 +115,16 @@ def test_stop_container_and_stop_all() -> None:
 
 def test_get_status() -> None:
     mgr = DockerManager()
-    mock_state = ContainerState(
+    mock_state = State(
         name="test-c",
-        status=ContainerStatus.RUNNING,
+        status=Status.RUNNING,
         port_open=True,
         is_running=True,
+        details="Healthy",
     )
     with patch.object(mgr._engine, "get_state", return_value=mock_state):
         state = mgr.get_status("test-c")
-        assert state.status == ContainerStatus.RUNNING
+        assert state.status == Status.RUNNING
         assert state.is_running is True
 
 def test_image_helpers() -> None:

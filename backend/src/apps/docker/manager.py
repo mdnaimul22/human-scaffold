@@ -4,12 +4,12 @@ from typing import Callable, Optional
 from src.config import Settings, exists, read_json, setup_logger
 from src.helpers import NotFoundError
 from .helpers import (
-    CONTAINER_SPECS_ADAPTER,
+    CONTAINERS_ADAPTER,
+    Container,
     ContainerEngine,
-    ContainerSpec,
-    ContainerState,
     ImagePuller,
     Installer,
+    State,
 )
 
 logger = setup_logger(Settings.LOG_DIR / "docker.log", name="apps.docker.manager")
@@ -31,7 +31,7 @@ class DockerManager:
         self._installer = Installer()
         self._images = ImagePuller()
         self._engine = ContainerEngine()
-        self._specs: dict[str, ContainerSpec] = {}
+        self._specs: dict[str, Container] = {}
         self._started_by_us: set[str] = set()
         self._lock = threading.Lock()
         self.reload_specs()
@@ -48,9 +48,9 @@ class DockerManager:
         with self._lock:
             if not exists(config_path):
                 raise NotFoundError("DockerConfig", config_path)
-            specs = CONTAINER_SPECS_ADAPTER.validate_python(read_json(config_path))
+            specs = CONTAINERS_ADAPTER.validate_python(read_json(config_path))
             default_hosts = [h.strip() for h in Settings.EXTRA_HOSTS.split(",") if h.strip()]
-            loaded: dict[str, ContainerSpec] = {}
+            loaded: dict[str, Container] = {}
             for spec in specs:
                 if not spec.enabled:
                     continue
@@ -60,7 +60,7 @@ class DockerManager:
             self._specs = loaded
             logger.debug(f"Loaded {len(self._specs)} container specifications.")
 
-    def get_spec(self, name: str) -> Optional[ContainerSpec]:
+    def get_spec(self, name: str) -> Optional[Container]:
         with self._lock:
             return self._specs.get(name)
 
@@ -112,7 +112,7 @@ class DockerManager:
     def stop_container(self, name: str) -> bool:
         spec = self.get_spec(name)
         if spec is None:
-            raise NotFoundError("ContainerSpec", name)
+            raise NotFoundError("Container", name)
         eff_timeout = spec.stop_grace_period if spec.stop_grace_period is not None else Settings.STOP_TIMEOUT_SEC
         stopped = self._engine.stop(name, timeout=eff_timeout)
         if stopped:
@@ -131,7 +131,7 @@ class DockerManager:
         if Settings.STOP_ON_SHUTDOWN:
             self.stop_all()
 
-    def get_status(self, name: str) -> ContainerState:
+    def get_status(self, name: str) -> State:
         spec = self.get_spec(name)
         if spec is None:
             return self._engine.get_state(name)
