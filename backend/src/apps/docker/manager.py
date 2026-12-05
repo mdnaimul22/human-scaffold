@@ -4,7 +4,7 @@ from typing import Callable, Optional
 from src.config import Settings, exists, read_json, setup_logger
 from src.helpers import NotFoundError
 from .helpers import (
-    CONTAINERS_ADAPTER,
+    CONTAINER_SPECS,
     Container,
     ContainerEngine,
     ImagePuller,
@@ -48,7 +48,7 @@ class DockerManager:
         with self._lock:
             if not exists(config_path):
                 raise NotFoundError("DockerConfig", config_path)
-            specs = CONTAINERS_ADAPTER.validate_python(read_json(config_path))
+            specs = CONTAINER_SPECS.validate_python(read_json(config_path))
             default_hosts = [h.strip() for h in Settings.EXTRA_HOSTS.split(",") if h.strip()]
             loaded: dict[str, Container] = {}
             for spec in specs:

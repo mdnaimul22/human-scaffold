@@ -1,7 +1,7 @@
 from __future__ import annotations
 import pytest
 from pydantic import ValidationError
-from src.apps.docker.schema.model import CONTAINERS_ADAPTER, Container, State, Status
+from src.apps.docker.schema.model import CONTAINER_SPECS, Container, State, Status
 
 def test_container_spec_required_fields() -> None:
     spec = Container(
@@ -68,7 +68,7 @@ def test_container_specs_adapter_valid_list() -> None:
         {"name": "c1", "image": "img1", "port": 8080, "bind_ip": "127.0.0.1", "network_mode": "bridge", "restart_policy": "unless-stopped", "enabled": True, "background_pull": False},
         {"name": "c2", "image": "img2", "bind_ip": "127.0.0.1", "network_mode": "host", "restart_policy": "no", "enabled": False, "background_pull": True},
     ]
-    specs = CONTAINERS_ADAPTER.validate_python(payload)
+    specs = CONTAINER_SPECS.validate_python(payload)
     assert len(specs) == 2
     assert specs[0].name == "c1"
     assert specs[0].port == 8080

@@ -13,45 +13,6 @@
 - **Resilient Self-Healing:** Manage port responsiveness, inspect container health, resume stopped containers, or cleanly recreate failed instances across bridge and host networking modes.
 - **Universal Scaffold Neutrality:** Zero hardcoded container names, zero domain-specific shortcuts, and zero application-specific image references inside implementation code.
 
-## Architecture & Boundary Isolation
-
-```mermaid
-flowchart TD
-    subgraph UniversalAppLayer["src/apps/ (Unified Universal Infrastructure Scaffold)"]
-        subgraph DockerControlPlane["src/apps/docker/ (Universal Container Substrate)"]
-            Schema["helpers/schema.py\n(ContainerSpec, ContainerState, ContainerStatus)"]
-            Installer["helpers/installer.py\n(Host CLI & Daemon Provisioner)"]
-            Puller["helpers/image.py\n(Synchronous & Background Image Engine)"]
-            Engine["helpers/container.py\n(Runtime Supervisor & Port Prober)"]
-            Manager["manager.py\n(Public Facade: DockerManager)"]
-        end
-    end
-
-    subgraph DeclarativeConfig["Declarative Configuration"]
-        Config["data/apps/docker/containers.json\n(Declared Container Manifests)"]
-    end
-
-    subgraph HostSystem["Host Operating System"]
-        DockerCLI["/usr/bin/docker"]
-        Daemon["docker.service"]
-        Sockets["TCP Sockets (127.0.0.1:PORT)"]
-    end
-
-    subgraph AnyApplication["Any Consumer / Application Layer"]
-        DomainService["Services / Workers / Microservices\n(Calls DockerManager.ensure_running)"]
-    end
-
-    Manager --> Schema
-    Manager --> Config
-    Manager --> Installer
-    Manager --> Puller
-    Manager --> Engine
-    Installer --> Daemon
-    Puller --> DockerCLI
-    Engine --> DockerCLI
-    Engine --> Sockets
-    DomainService -->|Generic Contract| Manager
-```
 
 ## Public API (`DockerManager`)
 
