@@ -13,6 +13,7 @@ node_modules/
 .DS_Store
 
 # Runtime logs, temp files, databases
+.data/
 backend/logs/
 backend/tmp/
 *.db
