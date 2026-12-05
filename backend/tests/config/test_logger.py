@@ -219,3 +219,51 @@ def test_setup_logger_telemetry_flag_and_context_propagation(monkeypatch) -> Non
                     h.close()
         cfg_logger.request_id_ctx.set("-")
         delete(rel_dir)
+
+
+def test_setup_logger_limit_auto_prunes_and_skips_telemetry(monkeypatch) -> None:
+    import pytest
+    import src.config.logger as cfg_logger
+    from src.config import Settings
+
+    uid = uuid.uuid4().hex[:6]
+    rel_dir = f"tmp/test_tmp/logger_limit_{os.getpid()}_{uid}"
+    monkeypatch.setattr(Settings, "RAW_LOG_DIR", rel_dir)
+
+    with pytest.raises(ValueError):
+        setup_logger(boss_name=f"bad_zero_{uid}.log", limit=0)
+    with pytest.raises(ValueError):
+        setup_logger(boss_name=f"bad_thresh_only_{uid}.log", threshold=10)
+    with pytest.raises(ValueError):
+        setup_logger(boss_name=f"bad_order_{uid}.log", limit=10, threshold=5)
+
+    logger_name = f"bounded_{uid}"
+    log_file = f"{logger_name}.log"
+    bounded_logger = None
+    try:
+        bounded_logger = setup_logger(boss_name=log_file, name=logger_name, telemetry=True, limit=5, threshold=8)
+        for i in range(10):
+            bounded_logger.info(f"tick-{i}")
+        for h in bounded_logger.handlers:
+            h.flush()
+
+        assert not exists(f"{rel_dir}/telemetry.jsonl")
+        lines = [line for line in read_text(f"{rel_dir}/{log_file}").splitlines() if line.strip()]
+        assert len(lines) <= 7
+        assert len(lines) >= 5
+        assert "tick-9" in lines[-1]
+        assert not any("tick-0" in line for line in lines)
+    finally:
+        target_files = {get_abs_path(f"{rel_dir}/{log_file}"), get_abs_path(f"{rel_dir}/telemetry.jsonl")}
+        with cfg_logger._lock:
+            cfg_logger._registry.pop(logger_name, None)
+            if bounded_logger is not None:
+                for h in bounded_logger.handlers[:]:
+                    h.flush()
+                    bounded_logger.removeHandler(h)
+            for key in list(cfg_logger._file_handlers.keys()):
+                if key in target_files:
+                    h = cfg_logger._file_handlers.pop(key)
+                    h.flush()
+                    h.close()
+        delete(rel_dir)

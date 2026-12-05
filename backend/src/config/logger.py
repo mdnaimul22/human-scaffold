@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import re
 import sys
 import threading
@@ -418,24 +419,106 @@ def _configure_system(log_dir: Path, is_production: bool) -> None:
     _configured_dirs.add(log_dir)
 
 
+class RotatingHandler(RotatingFileHandler):
+    def __init__(
+        self,
+        file_path: Path | str,
+        max_lines: int,
+        threshold_lines: int | None = None,
+        check_interval: int | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(str(file_path), **kwargs)
+        self.max_lines = max_lines
+        self.threshold_lines = threshold_lines if threshold_lines is not None else (max_lines + max(200, int(max_lines * 0.15)))
+        self.check_interval = check_interval if check_interval is not None else min(50, max(1, (self.threshold_lines - self.max_lines) // 2))
+        self._write_count = 0
+        self.prune()
+
+    def update_limits(self, max_lines: int, threshold_lines: int | None = None) -> None:
+        self.max_lines = max_lines
+        self.threshold_lines = threshold_lines if threshold_lines is not None else (max_lines + max(200, int(max_lines * 0.15)))
+        self.check_interval = min(50, max(1, (self.threshold_lines - self.max_lines) // 2))
+        self.prune()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        super().emit(record)
+        self._write_count += 1
+        if self._write_count >= self.check_interval:
+            self._write_count = 0
+            self.prune()
+
+    def prune(self) -> None:
+        try:
+            self.acquire()
+            self.flush()
+            if not os.path.exists(self.baseFilename):
+                return
+            with open(self.baseFilename, "r+", encoding="utf-8", errors="replace") as f:
+                lines = f.readlines()
+                if len(lines) >= self.threshold_lines:
+                    keep = lines[-self.max_lines :]
+                    f.seek(0)
+                    f.writelines(keep)
+                    f.truncate()
+        except Exception as err:
+            _ = str(err)
+        finally:
+            self.release()
+
+
 def _get_or_create_handler(
     file_path: Path,
     is_prod: bool,
     formatter: logging.Formatter,
     max_bytes: int = 10 * 1024 * 1024,
     backup_count: int = 5,
+    limit: int | None = None,
+    threshold: int | None = None,
 ) -> RotatingFileHandler:
     key = str(file_path.resolve())
     if key in _file_handlers:
-        return _file_handlers[key]
+        existing = _file_handlers[key]
+        if limit is not None:
+            if isinstance(existing, RotatingHandler):
+                existing.update_limits(limit, threshold)
+                return existing
+            bounded = RotatingHandler(
+                file_path,
+                max_lines=limit,
+                threshold_lines=threshold,
+                maxBytes=existing.maxBytes,
+                backupCount=existing.backupCount,
+                encoding="utf-8",
+            )
+            bounded.setLevel(existing.level)
+            bounded.setFormatter(existing.formatter)
+            for reg in _registry.values():
+                if existing in reg.handlers:
+                    idx = reg.handlers.index(existing)
+                    reg.handlers[idx] = bounded
+            existing.close()
+            _file_handlers[key] = bounded
+            return bounded
+        return existing
 
     ensure_dir(str(file_path.parent))
-    handler = RotatingFileHandler(
-        file_path,
-        maxBytes=max_bytes,
-        backupCount=backup_count,
-        encoding="utf-8",
-    )
+    if limit is not None:
+        handler: RotatingFileHandler = RotatingHandler(
+            file_path,
+            max_lines=limit,
+            threshold_lines=threshold,
+            maxBytes=max_bytes,
+            backupCount=backup_count,
+            encoding="utf-8",
+        )
+    else:
+        handler = RotatingFileHandler(
+            file_path,
+            maxBytes=max_bytes,
+            backupCount=backup_count,
+            encoding="utf-8",
+        )
     handler.setLevel(logging.INFO if is_prod else logging.DEBUG)
     handler.setFormatter(formatter)
     _file_handlers[key] = handler
@@ -451,7 +534,17 @@ def setup_logger(
     telemetry: bool = True,
     max_bytes: int = 10 * 1024 * 1024,
     backup_count: int = 5,
+    limit: int | None = None,
+    threshold: int | None = None,
 ) -> logging.Logger:
+    if limit is not None and limit <= 0:
+        raise ValueError("limit must be a positive integer")
+    if threshold is not None:
+        if limit is None:
+            raise ValueError("threshold requires limit to be set")
+        if threshold < limit:
+            raise ValueError("threshold must be >= limit")
+
     explicit_name = name
 
     if boss_name is None:
@@ -508,7 +601,13 @@ def setup_logger(
             boss_dir, boss_full, boss_alias, _ = _resolve_target(str(boss_name), log_dir, default_base="main.txt")
             boss_path = boss_dir / "main.txt"
             boss_handler = _get_or_create_handler(
-                boss_path, is_prod, plain_fmt, max_bytes=max_bytes, backup_count=backup_count
+                boss_path,
+                is_prod,
+                plain_fmt,
+                max_bytes=max_bytes,
+                backup_count=backup_count,
+                limit=limit if his_name is None else None,
+                threshold=threshold if his_name is None else None,
             )
             if boss_handler not in logger.handlers:
                 logger.addHandler(boss_handler)
@@ -518,7 +617,13 @@ def setup_logger(
                 his_path = his_dir / his_full
                 if his_path.resolve() != boss_path.resolve():
                     his_handler = _get_or_create_handler(
-                        his_path, is_prod, plain_fmt, max_bytes=max_bytes, backup_count=backup_count
+                        his_path,
+                        is_prod,
+                        plain_fmt,
+                        max_bytes=max_bytes,
+                        backup_count=backup_count,
+                        limit=limit,
+                        threshold=threshold,
                     )
                     if his_handler not in logger.handlers:
                         logger.addHandler(his_handler)
@@ -532,7 +637,13 @@ def setup_logger(
             if not target_path.is_absolute():
                 target_path = log_dir / target_path
             target_handler = _get_or_create_handler(
-                target_path, is_prod, plain_fmt, max_bytes=max_bytes, backup_count=backup_count
+                target_path,
+                is_prod,
+                plain_fmt,
+                max_bytes=max_bytes,
+                backup_count=backup_count,
+                limit=limit,
+                threshold=threshold,
             )
             if target_handler not in logger.handlers:
                 logger.addHandler(target_handler)
@@ -542,13 +653,16 @@ def setup_logger(
         console_handler.setFormatter(_build_formatter())
         logger.addHandler(console_handler)
 
-        if telemetry:
+        if telemetry and limit is None:
             telemetry_dir = target_path.parent if target_path.is_absolute() else log_dir
             telemetry_path = telemetry_dir / "telemetry.jsonl"
             if target_path.resolve() != telemetry_path.resolve():
                 telemetry_handler = _get_or_create_handler(
-                    telemetry_path, is_prod, JsonLinesFormatter(),
-                    max_bytes=max_bytes, backup_count=backup_count,
+                    telemetry_path,
+                    is_prod,
+                    JsonLinesFormatter(),
+                    max_bytes=max_bytes,
+                    backup_count=backup_count,
                 )
                 if telemetry_handler not in logger.handlers:
                     logger.addHandler(telemetry_handler)
